@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+voices/
+*.wav
+*.mp4
+*.m4s
+*.ckpt
+*.pth
+*.bin

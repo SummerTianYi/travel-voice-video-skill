@@ -20,7 +20,7 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 1. **核对输入。** 检查行程资料、素材时长与画幅、使用授权、肖像和配乐版权。缺会改变内容的信息时再问。
 2. **建项目目录。** 参照 [project.example.json](examples/project.example.json) 写 `project.json`：每段一句旁白，挂一个或多个镜头。素材放项目目录，不放进本仓库。
 3. **先看预览。** `--preview` 用估算时间出分镜缩略图，让用户在付费合成前确认画面。
-4. **配音。** 三选一，见下。首次把文案发给外部配音服务前，向用户说明服务和费用并确认。
+4. **配音。** 三选一，见下。首次把文案发给外部配音服务前，向用户说明服务和费用并确认。配音完成后**一律先做匀速处理**，渲染用匀速后的目录：全片语速保持一致，开头不能慢条斯理、进入介绍后突然变快。
 5. **渲染与质检。** 运行 `render.py` 和 `check.py`，再完整看听一遍。
 6. **交付。** 成片、SRT、旁白 WAV、分镜缩略图、`qa.json`，说明配音服务、费用依据、素材限制和未验证项。
 
@@ -40,17 +40,20 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
     # C. 真人整段录音：用本地 faster-whisper 取时间戳
     python scripts/transcribe.py --audio narration.wav --model WHISPER_MODEL_DIR --out P/voice_v1
 
-    python scripts/render.py --project P/project.json --voice P/voice_v1 --out P/out_v1
+    # 匀速处理（本地、不重新计费、不改原配音）
+    python scripts/pace.py --project P/project.json --voice P/voice_v1 --out P/voice_v1_paced
+
+    python scripts/render.py --project P/project.json --voice P/voice_v1_paced --out P/out_v1
     python scripts/check.py --project P/project.json --out P/out_v1 --asr-model WHISPER_MODEL_DIR
 
-输出目录非空时脚本拒绝覆盖。保留旧版时换新目录。改画面、字幕样式或配乐时复用已有配音目录，不重新合成。
+输出目录非空时脚本拒绝覆盖。保留旧版时换新目录。改画面、字幕样式或配乐时复用已有配音目录，不重新合成。逐段 WAV（方式 B）没有 `voice.json`，先用 `transcribe.py` 对合成后的整段旁白（某次渲染输出的 `narration.wav`）取时间戳，再做匀速处理。
 
 ## project.json
 
 | 位置 | 字段 |
 |---|---|
 | `video` | `width` `height` `fps` `tail`（末尾留白秒数） |
-| `voice` | `voice_id` `speed` `silence_duration` `instructions` `pronunciations`（仅豆包） |
+| `voice` | `voice_id` `speed` `silence_duration` `instructions` `pronunciations` `uniform_pace`（默认开，在语气指令里要求匀速）（仅豆包） |
 | `caption` | `font_file`（必填）`size` `center_y` `max_chars`；字号按 1080 宽计 |
 | `watermark` | `lines`（旅行社全称、许可证号等，按客户资料原样填写）`size` `center_y` `font_file` |
 | `audio` | `music` `music_start` `music_below_voice_db` `duck` `target_lufs` `true_peak` |

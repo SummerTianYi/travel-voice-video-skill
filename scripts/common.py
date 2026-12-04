@@ -11,7 +11,7 @@ DEFAULTS = {
     'voice': {
         'voice_id': 'multi_female_mizai_v3_uranus_bigtts',
         'speed': 1.0, 'volume': 1.0, 'pitch': 0, 'sample_rate': 24000,
-        'silence_duration': 150, 'instructions': [], 'pronunciations': [],
+        'silence_duration': 150, 'instructions': [], 'pronunciations': [], 'uniform_pace': True,
     },
     # size / margins are pixels on a 1080-wide canvas and scale with video.width.
     'caption': {'font_file': None, 'size': 68, 'center_y': 0.68, 'max_chars': 13, 'outline': 4, 'shadow': 2},

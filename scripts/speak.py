@@ -20,6 +20,7 @@ from common import claim_warnings, fail, load_project, norm, read_json, script_t
 MODEL = 'doubao-seed-tts-3.0'
 URL = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice}/streaming'
 CLOSED = 'TTS_STREAM_FINAL_REASON_CLOSED'
+PACE = '全程保持同一语速和节奏：开头直接用正常语速，不拖腔、不放慢；地名和菜名连读时不加快。'
 
 
 def build_request(project):
@@ -28,8 +29,11 @@ def build_request(project):
             'output_format': {'format': 'pcm', 'sample_rate': voice['sample_rate']},
             'voice_settings': {'speed': voice['speed'], 'volume': voice['volume'], 'pitch': voice['pitch']},
             'enable_subtitle': True, 'silence_duration': voice['silence_duration']}
-    if voice['instructions']:
-        body['voice_settings']['instructions'] = voice['instructions']
+    instructions = list(voice['instructions'])
+    if voice['uniform_pace']:
+        instructions = [instructions[0] + PACE, *instructions[1:]] if instructions else [PACE]
+    if instructions:
+        body['voice_settings']['instructions'] = instructions
     if voice['pronunciations']:
         body['pronunciation_dictionary'] = {'tone': voice['pronunciations']}
     return URL.format(voice=voice['voice_id']), body

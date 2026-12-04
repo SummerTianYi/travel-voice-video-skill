@@ -1,8 +1,12 @@
 import base64
 import json
+import os
+import shutil
+import struct
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -129,6 +133,40 @@ class FitTests(unittest.TestCase):
         self.assertLess(canvas.getpixel((54, 2))[0], 150)
         with self.assertRaises(SystemExit):
             render.fit_mode({'fit': 'stretch'})
+
+
+class PaceTests(unittest.TestCase):
+    def test_short_phrases_are_measured_together(self):
+        import pace
+        self.assertEqual(pace.group([(2, 0, 1), (2, 1, 2), (6, 2, 3), (2, 3, 4)]), [[0, 1], [2, 3]])
+
+    def test_slow_opening_is_flagged(self):
+        import pace
+        phrases = [(6, 0, 2.0), (6, 2.1, 3.3), (6, 3.4, 4.6), (6, 4.7, 5.9)]
+        middle, off = pace.uneven(pace.measure(phrases))
+        self.assertAlmostEqual(middle, 5.0)
+        self.assertEqual([u['members'] for u in off], [[0]])
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_leveling_evens_rate_and_keeps_timestamps_ordered(self):
+        import pace
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'voice.wav'
+            with wave.open(str(source), 'wb') as out:
+                out.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
+                out.writeframes(struct.pack('<h', 3000) * int(24000 * 5.8))
+            data = project([{'text': '想去广东看看，一路都是美食。', 'shots': []},
+                            {'text': '海边住上一晚。', 'shots': []}])
+            spans = [(0.0, 1.6), (2.2, 3.4), (4.0, 5.2)]
+            chars = common.norm('想去广东看看一路都是美食海边住上一晚')
+            timed = [(c, a + i % 6 * (b - a) / 6, a + (i % 6 + 1) * (b - a) / 6)
+                     for i, c in enumerate(chars) for a, b in [spans[i // 6]]]
+            pcm, rate, moved, report = pace.level(common.FFmpeg(), source, timed, pace.phrases_of(data, timed))
+            self.assertLess(report['range_after'][1] - report['range_after'][0],
+                            report['range_before'][1] - report['range_before'][0])
+            self.assertEqual(report['still_uneven'], [])
+            self.assertTrue(all(a[1] <= b[1] for a, b in zip(moved, moved[1:])))
+            self.assertLessEqual(moved[-1][2], len(pcm) / 2 / rate + 0.01)
 
 
 class SafetyTests(unittest.TestCase):

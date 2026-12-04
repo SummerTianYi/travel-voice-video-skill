@@ -5,7 +5,7 @@
 [3.0 音色列表](https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh) ·
 [计费字符规则](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-intro?lang=zh)
 
-验证状态：下列参数在「粤美川岛」项目中用其项目脚本实际合成成功。本仓库的 `speak.py` 按同一协议改写（标准库实现），解析逻辑有单元测试，**尚未用它发起过真实请求**；首次使用时核对返回结果。
+验证状态：下列参数在「粤美川岛」项目中用其项目脚本实际合成成功。本仓库的 `speak.py` 按同一协议改写（标准库实现），解析逻辑有单元测试，并于 2026-12-04 用它成功发起过一次真实请求（HTTP 200，含字词时间戳）。当时尚未加入匀速指令，该指令对听感的效果待下次合成核对。
 
 ## 请求
 
@@ -16,7 +16,7 @@
 | 请求头 | `X-Api-Key`、`Content-Type: application/json`、`X-Request-Id`（每次独立 UUID） |
 | 语言与音频 | `language_code: "zh"`；`output_format: {"format": "pcm", "sample_rate": 24000}` |
 | 语气 | `voice_settings.instructions`，与正文分开；正文保持定稿 |
-| 语速 | `voice_settings.speed`，从 1.0 起步；正式样片用过 0.96 |
+| 语速 | `voice_settings.speed`，从 1.0 起步；正式样片用过 0.96。同一请求内仍会有快慢起伏，配音后用 `pace.py` 匀速 |
 | 读音 | `pronunciation_dictionary.tone`，如 `那琴/(na4)(qin2)` |
 | 时间轴 | `enable_subtitle: true` |
 | 句间停顿 | `silence_duration`（毫秒） |

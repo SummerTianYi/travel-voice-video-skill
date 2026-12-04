@@ -1,0 +1,4 @@
+Pillow>=10
+jieba>=0.42
+# Optional: pillow-heif (HEIC photos), faster-whisper (transcribe.py and check.py --asr-model)
+# FFmpeg/ffprobe with libass (and zimg for HDR phone footage) must be available separately.

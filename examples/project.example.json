@@ -1,0 +1,35 @@
+{
+  "video": {"width": 1080, "height": 1920, "fps": 30},
+  "voice": {
+    "voice_id": "multi_female_mizai_v3_uranus_bigtts",
+    "speed": 1.0,
+    "silence_duration": 150,
+    "instructions": ["用亲切、放松的旅行博主口吻，像对朋友分享旅行见闻，随语义调整重音和停顿。"],
+    "pronunciations": ["那琴/(na4)(qin2)"]
+  },
+  "caption": {"font_file": "C:/Windows/Fonts/msyhbd.ttc", "size": 68, "center_y": 0.68, "max_chars": 13},
+  "watermark": {"lines": ["示例旅行社有限公司", "许可证号：以旅行社提供为准"], "size": 36, "center_y": 0.18},
+  "audio": {"music": "music/licensed.mp3", "music_below_voice_db": 18, "target_lufs": -14},
+  "pace": {"min_shot": 0.6, "max_shot": 2.5},
+  "segments": [
+    {
+      "text": "想找个地方看看海，可以考虑这条线路。",
+      "shots": [
+        {"src": "media/family.mp4", "in": 2.0, "focus": [0.5, 0.5], "note": "开场人物"},
+        {"src": "media/coast.mp4", "in": 0.5, "at": "可以考虑"}
+      ]
+    },
+    {
+      "text": "海边栈道、沙滩椰林、老街骑楼。",
+      "shots": [
+        {"src": "media/boardwalk.mp4", "in": 4.0},
+        {"src": "media/beach.jpg", "at": "沙滩", "zoom": "in"},
+        {"src": "media/street.jpg", "at": "老街", "zoom": "out", "focus": [0.6, 0.5]}
+      ]
+    },
+    {
+      "text": "想了解出发日期和完整行程，欢迎咨询。",
+      "shots": [{"src": "media/sunset.mp4", "in": 1.0}]
+    }
+  ]
+}

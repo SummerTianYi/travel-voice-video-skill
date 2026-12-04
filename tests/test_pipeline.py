@@ -116,6 +116,21 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(render.open_photo({'src': str(path)}).size, (80, 120))
 
 
+class FitTests(unittest.TestCase):
+    def test_blur_fit_keeps_sharp_box_inside_canvas(self):
+        import render
+        from PIL import Image
+        picture = Image.new('RGB', (160, 90), (200, 200, 200))
+        shot = {'src': 'x.jpg', 'fit': 'blur'}
+        canvas = render.compose(picture, shot, 108, 192)
+        height, top = render.frame_box(shot, 108, 192)
+        self.assertEqual(canvas.size, (108, 192))
+        self.assertEqual(canvas.getpixel((54, top + height // 2)), (200, 200, 200))
+        self.assertLess(canvas.getpixel((54, 2))[0], 150)
+        with self.assertRaises(SystemExit):
+            render.fit_mode({'fit': 'stretch'})
+
+
 class SafetyTests(unittest.TestCase):
     def test_output_folder_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temp:

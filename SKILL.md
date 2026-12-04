@@ -56,7 +56,7 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 | `audio` | `music` `music_start` `music_below_voice_db` `duck` `target_lufs` `true_peak` |
 | `pace` | `min_shot` `max_shot`（超出只提醒） |
 | `segments[]` | `text` 字幕原文；`speak` 仅在需要改读法时填；`captions` 手动断句；`shots[]` |
-| `shots[]` | `src`；视频 `in` 入点；`focus` [x,y] 裁切焦点；`at` 讲到该词时切入；`duration` 或 `weight`；照片 `zoom` in/out/none、`crop`；`note` |
+| `shots[]` | `src`；视频 `in` 入点；`focus` [x,y] 裁切焦点；`at` 讲到该词时切入；`duration` 或 `weight`；照片 `zoom` in/out/none、`crop`；`fit` cover（默认铺满）/blur（清晰主体加模糊衬底，配 `box_ratio` `box_y`）；`note` |
 
 - 没写 `at`/`duration` 的镜头平分该段时间。点名景点时，每个地点一个镜头并写 `at`。
 - 地名读音优先用 `voice.pronunciations`。`speak` 尽量与 `text` 等长，否则时间按比例映射。

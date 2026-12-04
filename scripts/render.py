@@ -14,7 +14,7 @@ import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 import timeline as tl
 from common import (DEFAULTS, FFmpeg, claim_warnings, fail, load_project, merge, norm, prepare_output, read_json,
@@ -73,13 +73,39 @@ def check_sources(ff, shots):
         shot['hdr'] = stream.get('color_transfer') in HDR_TRANSFERS
 
 
+def fit_mode(shot):
+    mode = shot.get('fit', 'cover')
+    if mode not in ('cover', 'blur'):
+        fail(f'fit 只能是 cover/blur: {mode}')
+    return mode
+
+
+def frame_box(shot, width, height):
+    """Size and top offset of the sharp foreground used by fit=blur."""
+    ratio = shot.get('box_ratio', 0.75)  # foreground width / height
+    box_height = min(height, round(width / ratio / 2) * 2)
+    return box_height, round((height - box_height) * shot.get('box_y', 0.45))
+
+
+def compose(image, shot, width, height):
+    """Fit one picture onto the canvas: full bleed, or a larger crop over a blurred copy of itself."""
+    if fit_mode(shot) == 'cover':
+        return ImageOps.fit(image, (width, height), Image.Resampling.LANCZOS, centering=focus_of(shot))
+    small = ImageOps.fit(image, (width // 8, height // 8), Image.Resampling.BILINEAR)
+    canvas = small.filter(ImageFilter.GaussianBlur(5)).resize((width, height), Image.Resampling.BICUBIC)
+    canvas = ImageEnhance.Brightness(canvas).enhance(0.55)
+    box_height, top = frame_box(shot, width, height)
+    canvas.paste(ImageOps.fit(image, (width, box_height), Image.Resampling.LANCZOS, centering=focus_of(shot)), (0, top))
+    return canvas
+
+
 def render_shot(ff, shot, video, target, work):
     width, height, fps, frames = video['width'], video['height'], video['fps'], shot['frames']
     fx, fy = focus_of(shot)
     encode = ['-frames:v', frames, '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 16,
               '-pix_fmt', 'yuv420p', '-video_track_timescale', 90000, target]
     if is_image(shot['src']):
-        image = ImageOps.fit(open_photo(shot), (width * 2, height * 2), Image.Resampling.LANCZOS, centering=(fx, fy))
+        image = compose(open_photo(shot), shot, width * 2, height * 2)
         still = work / f'{target.stem}.png'
         image.save(still)
         mode, amount = shot.get('zoom', 'in'), shot.get('zoom_amount', 0.06)
@@ -95,11 +121,21 @@ def render_shot(ff, shot, video, target, work):
     if shot.get('hdr'):
         steps.append('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,'
                      'zscale=t=bt709:m=bt709:r=tv,format=yuv420p')
-    steps += [f'scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos',
-              f'crop={width}:{height}:(iw-ow)*{fx}:(ih-oh)*{fy}', 'setsar=1',
-              # Hold the last frame if a source is a few frames short of the requested length.
-              'tpad=stop_mode=clone:stop_duration=0.2']
-    ff.run('-ss', shot.get('in', 0.0), '-i', shot['src'], '-vf', ','.join(steps), *encode)
+    def cover(w, h):
+        return (f'scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,'
+                f'crop={w}:{h}:(iw-ow)*{fx}:(ih-oh)*{fy}')
+
+    # Hold the last frame if a source is a few frames short of the requested length.
+    tail = 'setsar=1,tpad=stop_mode=clone:stop_duration=0.2'
+    if fit_mode(shot) == 'blur':
+        box_height, top = frame_box(shot, width, height)
+        graph = (f"{','.join(steps)},split[a][b];"
+                 f'[a]{cover(width // 8, height // 8)},gblur=sigma=5,scale={width}:{height}:flags=bicubic,'
+                 f'eq=brightness=-0.18:saturation=0.9[bg];[b]{cover(width, box_height)}[fg];'
+                 f'[bg][fg]overlay=0:{top},format=yuv420p,{tail}')
+    else:
+        graph = ','.join(steps + [cover(width, height), tail])
+    ff.run('-ss', shot.get('in', 0.0), '-i', shot['src'], '-vf', graph, *encode)
 
 
 def font_info(path, label):
@@ -274,7 +310,10 @@ def storyboard(ff, project, plan, work, target, source=None):
         else:
             ff.run('-ss', shot.get('in', 0.0) + (shot['end'] - shot['start']) / 2, '-i', shot['src'], '-frames:v', 1, frame)
             image = Image.open(frame).convert('RGB')
-        image = ImageOps.fit(image, (thumb_w, thumb_h), Image.Resampling.LANCZOS, centering=focus_of(shot))
+        if source:
+            image = ImageOps.fit(image, (thumb_w, thumb_h), Image.Resampling.LANCZOS)
+        else:
+            image = compose(image, shot, thumb_w, thumb_h)
         x, y = index % columns * thumb_w, index // columns * (thumb_h + 62)
         sheet.paste(image, (x, y))
         spoken_now = next((c['text'] for c in plan['captions'] if c['start'] <= middle < c['end']), '')

@@ -128,6 +128,24 @@ def save(out, body, pcm, words, mark):
                                     'source': MODEL, 'fingerprint': mark, 'request': body})
 
 
+def synthesize(project, out, env_file=None, direct=False):
+    """Send the script, save voice.wav / voice.json into `out` and return the call log."""
+    url, body = build_request(project)
+    key = read_key(env_file)
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    result, log = call(url, body, key, direct)
+    log = json.loads(json.dumps(log, ensure_ascii=False).replace(key, '[REDACTED]'))
+    log.update(voice=project['voice']['voice_id'], speed=project['voice']['speed'], characters=len(body['text']),
+               billable_characters=billable_characters(body['text']), elapsed_seconds=round(time.time() - started, 2))
+    if result:
+        pcm, words, usage = result
+        save(out, body, pcm, words, fingerprint(url, body))
+        log.update(usage=usage, audio_seconds=round(len(pcm) / (2 * body['output_format']['sample_rate']), 3))
+    write_json(out / f'call_{time.time_ns()}.json', log)
+    return dict(log, ok=bool(result))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--project', type=Path, required=True)
@@ -154,19 +172,10 @@ def main(argv=None):
         print(json.dumps(dict(summary, status='dry-run', text=body['text']), ensure_ascii=False))
         print('未发送。确认文案和费用后加 --confirm-send。')
         return
-    key = read_key(args.env_file)
-    args.out.mkdir(parents=True, exist_ok=True)
-    started = time.time()
-    result, log = call(url, body, key, args.direct)
-    log = json.loads(json.dumps(log, ensure_ascii=False).replace(key, '[REDACTED]'))
-    log.update(summary, elapsed_seconds=round(time.time() - started, 2))
-    if result:
-        pcm, words, usage = result
-        save(args.out, body, pcm, words, mark)
-        log.update(usage=usage, audio_seconds=round(len(pcm) / (2 * body['output_format']['sample_rate']), 3))
-    write_json(args.out / f'call_{time.time_ns()}.json', log)
+    log = synthesize(project, args.out, args.env_file, args.direct)
+    ok = log.pop('ok')
     print(json.dumps(log, ensure_ascii=False))
-    if not result:
+    if not ok:
         raise SystemExit(1)
 
 

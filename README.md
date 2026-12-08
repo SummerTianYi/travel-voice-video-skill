@@ -16,15 +16,13 @@
 需要 Python（依赖见 `requirements.txt`）和带 libass 的 FFmpeg。以豆包配音为例，`P` 是项目目录：
 
 ```sh
-python scripts/materials.py --dir P/media --out P/materials.json   # 然后逐个查看并填写
-python scripts/render.py --project P/project.json --out P/preview --preview
-python scripts/speak.py  --project P/project.json --out P/voice_v1 --env-file P/.env --confirm-send
-python scripts/pace.py   --project P/project.json --voice P/voice_v1 --out P/voice_v1_paced
-python scripts/render.py --project P/project.json --voice P/voice_v1_paced --out P/out_v1
-python scripts/check.py  --project P/project.json --out P/out_v1
+python scripts/materials.py --dir P/media --out P/materials.json       # 打开列出的总览图
+python scripts/materials.py --apply P/notes.txt --out P/materials.json # 一行一个素材记下结论
+python scripts/make.py --project P/project.json                        # 预览，不计费
+python scripts/make.py --project P/project.json --send                 # 配音、匀速、渲染、质检
 ```
 
-`speak.py` 不带 `--confirm-send` 时只显示将发送的内容和计费字符，不产生费用。
+工具、模型和字体的位置写在本机的 `~/.travel-voice-video.json`，见 SKILL.md。不带 `--send` 时不会发送文案，也不产生费用。
 
 ## 文档
 

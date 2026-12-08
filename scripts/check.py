@@ -38,18 +38,11 @@ def pace_errors(pace, plan, duration):
     return errors
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--project', type=Path, required=True)
-    p.add_argument('--out', type=Path, required=True, help='render.py 的输出目录')
-    p.add_argument('--asr-model', type=Path, help='可选：本地 faster-whisper 模型，回听检查漏读')
-    p.add_argument('--device', default='cuda')
-    p.add_argument('--ffmpeg-dir')
-    args = p.parse_args(argv)
-    ff = FFmpeg(args.ffmpeg_dir)
-    project = load_project(args.project)
-    plan = read_json(args.out / 'timeline.json')
-    video = args.out / 'video.mp4'
+def inspect(project, out, ff, asr_model=None, device='cuda'):
+    """Check the rendered video in `out`, write qa.json and return the report."""
+    out = Path(out)
+    plan = read_json(out / 'timeline.json')
+    video = out / 'video.mp4'
     errors, warnings = [], list(plan.get('warnings', []))
 
     info = ff.probe(video)
@@ -91,12 +84,12 @@ def main(argv=None):
         warnings.append(f"语速仍不匀: {'、'.join(paced['still_uneven'])}；试听，必要时重新合成")
 
     similarity = None
-    if args.asr_model:
+    if asr_model:
         from transcribe import words_of
         with TemporaryDirectory() as temp:
             wav = Path(temp) / 'narration.wav'
-            ff.run('-i', args.out / 'narration.wav', '-ar', 16000, '-ac', 1, wav)
-            words, _ = words_of(wav, args.asr_model, args.device, '以下是简体中文的旅游宣传旁白。')
+            ff.run('-i', out / 'narration.wav', '-ar', 16000, '-ac', 1, wav)
+            words, _ = words_of(wav, asr_model, device, '以下是简体中文的旅游宣传旁白。')
         heard = norm(''.join(w for w, _, _ in words))
         expected = norm(''.join(map(spoken, project['segments'])))
         similarity = round(difflib.SequenceMatcher(None, expected, heard, autojunk=False).ratio(), 3)
@@ -109,12 +102,25 @@ def main(argv=None):
               'video_share': plan.get('video_share'),
               'chars_per_second_range': paced.get('range_after'), 'uneven_phrases': len(paced.get('still_uneven', [])),
               'manual_review': ['全程语速是否一致', '配音语气和地名读音', '配乐与人声平衡', '字幕是否遮挡主体', '素材与口播是否相符']}
-    write_json(args.out / 'qa.json', report)
+    write_json(out / 'qa.json', report)
+    return report
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--project', type=Path, required=True)
+    p.add_argument('--out', type=Path, required=True, help='render.py 的输出目录')
+    p.add_argument('--asr-model', type=Path, help='可选：本地 faster-whisper 模型，回听检查漏读')
+    p.add_argument('--device', default='cuda')
+    p.add_argument('--ffmpeg-dir')
+    args = p.parse_args(argv)
+    report = inspect(load_project(args.project), args.out, FFmpeg(args.ffmpeg_dir), args.asr_model, args.device)
     for key in ('errors', 'warnings'):
         for item in report[key]:
             print(f'{key[:-1]}: {item}', file=sys.stderr)
-    print('通过' if report['passed'] else '未通过', f'{duration:.2f}s {integrated} LUFS {peak} dBFS')
-    if errors:
+    print('通过' if report['passed'] else '未通过',
+          f"{report['seconds']:.2f}s {report['integrated_lufs']} LUFS {report['peak_dbfs']} dBFS")
+    if report['errors']:
         raise SystemExit(1)
 
 

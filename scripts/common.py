@@ -12,11 +12,14 @@ DEFAULTS = {
     'voice': {
         'voice_id': 'multi_female_mizai_v3_uranus_bigtts',
         'speed': 1.0, 'volume': 1.0, 'pitch': 0, 'sample_rate': 24000,
-        'silence_duration': 150, 'instructions': [], 'pronunciations': [], 'uniform_pace': True,
+        'silence_duration': 150, 'pronunciations': [], 'uniform_pace': True,
+        'instructions': ['用平稳清晰的中文旅游解说语气，亲切自然。从第一个字到最后一个字保持同一语速，每个短句节奏一致，不加快、不放慢、不拖长尾音。'],
+        'target_cps': 5.4,     # one speed for every video; None keeps each take's own median
     },
     # size / margins are pixels on a 1080-wide canvas and scale with video.width.
     'caption': {'font_file': None, 'size': 68, 'center_y': 0.68, 'max_chars': 13, 'outline': 4, 'shadow': 2},
-    'watermark': {'lines': [], 'font_file': None, 'size': 36, 'center_y': 0.18},
+    # Above the 3:4 picture window, so the notice sits on the backdrop rather than on the picture.
+    'watermark': {'lines': [], 'font_file': None, 'size': 32, 'center_y': 0.08},
     'audio': {'music': None, 'music_start': 0.0, 'music_below_voice_db': 18, 'duck': True,
               'target_lufs': -14.0, 'true_peak': -1.5},
     # Clips cut quickly; photos stay longer so their slow movement can be seen.
@@ -30,6 +33,9 @@ PROMISE_WORDS = ('强制购物', '隐形消费', '划算', '保证', '全包', '
 UNFILLED = ('待补', '待填', '示例', '以旅行社提供为准')
 CLAUSE_BREAKS = r'[，。！？；、,.!?;…：:]'
 PHOTO_TYPES = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif'}  # gif is a clip
+STOPS = '。？！?!.'
+PAUSE_COMMA, PAUSE_STOP = 0.15, 0.32    # pause after ， 、 ； / after 。？！
+CONFIG = Path.home() / '.travel-voice-video.json'   # this machine's tool paths; never in the repository
 
 
 def fail(message):
@@ -54,11 +60,22 @@ def merge(base, extra):
     return result
 
 
+def settings():
+    """ffmpeg_dir, python, whisper_model, device, font_file, music, env_file, library of this machine."""
+    path = Path(os.environ.get('TRAVEL_VIDEO_CONFIG') or CONFIG)
+    return read_json(path) if path.is_file() else {}
+
+
 def load_project(path):
     """Read project.json, apply defaults and resolve relative paths against its folder."""
     path = Path(path).resolve()
-    project = merge(DEFAULTS, read_json(path))
+    raw = read_json(path)
+    project = merge(DEFAULTS, raw)
     root = path.parent
+    local = settings()
+    for section, key, name in (('caption', 'font_file', 'font_file'), ('audio', 'music', 'music')):
+        if key not in raw.get(section, {}) and local.get(name):
+            project[section][key] = local[name]
     segments = project.get('segments')
     if not segments:
         fail('project.json 缺少 segments')
@@ -140,11 +157,13 @@ def claim_warnings(project):
         warnings.append('未配置顶部资质标注（watermark.lines）')
     elif any(w in line for line in project['watermark']['lines'] for w in UNFILLED):
         warnings.append('顶部资质标注还是占位文字，换成旅行社全称和许可证号')
+    if 'placeholder' in Path(project['audio']['music'] or '').name:
+        warnings.append('配乐是占位音乐，发布前换成可商用的曲子')
     return warnings
 
 
 def tool(name, ffmpeg_dir=None):
-    ffmpeg_dir = ffmpeg_dir or os.environ.get('FFMPEG_DIR')
+    ffmpeg_dir = ffmpeg_dir or os.environ.get('FFMPEG_DIR') or settings().get('ffmpeg_dir')
     if ffmpeg_dir:
         for candidate in (Path(ffmpeg_dir) / name, Path(ffmpeg_dir) / f'{name}.exe'):
             if candidate.is_file():

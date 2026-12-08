@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
+import fit
 import materials
 import timeline as tl
 from common import (DEFAULTS, FFmpeg, claim_warnings, display_size, fail, is_photo as is_image, load_project, merge,
@@ -475,7 +476,10 @@ def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None
             warnings.append('预览使用按字数估算的时间，实际切点以配音为准')
         else:
             fail('请用 --voice 指定配音目录')
-        plan = tl.build(project, words, length)
+        footage = None
+        if matched and project['materials'] and Path(project['materials']).is_file():
+            footage = fit.Footage(materials.load(project['materials']))
+        plan = tl.build(project, words, length, footage)
         record = Path(voice_dir) / 'voice.json' if voice_dir else None
         plan['voice_pace'] = read_json(record).get('pace') if record and record.is_file() else None
         plan['warnings'] = warnings + plan['warnings']
@@ -496,7 +500,8 @@ def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None
             target = work / f'shot_{index:03}.mp4'
             render_shot(ff, shot, project['video'], target, work)
             names.append(target.name)
-            print(f"镜头 {index + 1}/{len(plan['shots'])}", file=sys.stderr, flush=True)
+            if sys.stderr.isatty():   # progress for people; an agent would pay to read it
+                print(f"镜头 {index + 1}/{len(plan['shots'])}", file=sys.stderr, flush=True)
         (work / 'shots.ffconcat').write_text('ffconcat version 1.0\n' + ''.join(f"file '{n}'\n" for n in names),
                                              encoding='utf-8')
         mixed = mix_audio(ff, project, audio, plan['duration'], work)

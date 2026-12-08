@@ -1,8 +1,10 @@
 """Turn word timestamps plus a storyboard into caption and shot timelines."""
 import difflib
 import re
+from pathlib import Path
 
-from common import clause_spans, fail, norm, shot_limits, spoken
+import fit
+from common import PAUSE_COMMA, PAUSE_STOP, STOPS, clause_spans, fail, is_photo, norm, script_text, shot_limits, spoken
 
 BREAKS = '，。！？；、,!?;…'
 
@@ -49,6 +51,7 @@ def balanced_split(clause, limit):
         import jieba
     except ImportError:
         fail(f'“{clause}”超过 {limit} 字。请安装 jieba，或在该段用 captions 手动断句')
+    jieba.setLogLevel(60)
     words = list(jieba.cut(clause))
     parts_needed = -(-len(norm(clause)) // limit)
     target = len(norm(clause)) / parts_needed
@@ -87,19 +90,24 @@ def split_captions(segment, limit):
     return cleaned
 
 
-def estimate_words(project, cps=4.5, gap=0.15):
-    """Rough timing used only to preview a storyboard before any voice exists."""
-    words, clock = [], 0.0
-    for segment in project['segments']:
-        for char in norm(spoken(segment)):
+def estimate_words(project, cps=None):
+    """Timing used to preview a storyboard before any voice exists, at the pace pace.py will level to."""
+    cps = cps or project['voice']['target_cps'] or 5.4
+    words, clock = [], 0.05
+    for char in script_text(project):
+        if norm(char):
             words.append((char, clock, clock + 1 / cps))
             clock += 1 / cps
-        clock += gap
+        else:
+            clock += PAUSE_STOP if char in STOPS else PAUSE_COMMA if char in '，、；,;' else 0
     return words, clock
 
 
-def build(project, words, duration):
-    """Return {'duration', 'frames', 'captions', 'shots', 'warnings'}."""
+def build(project, words, duration, footage=None):
+    """Return {'duration', 'frames', 'captions', 'shots', 'warnings', 'adjustments'}.
+
+    With `footage` (a fit.Footage) clip start points and time shares are chosen automatically.
+    """
     video, limit, pace = project['video'], project['caption']['max_chars'], project['pace']
     fps = video['fps']
     expected = ''.join(norm(spoken(s)) for s in project['segments'])
@@ -115,7 +123,7 @@ def build(project, words, duration):
         offset += size
     starts = [0.0] + [times[o][0] for o, _ in spans[1:]]
 
-    captions, shots = [], []
+    captions, shots, adjustments, shortfalls = [], [], [], []
     for index, segment in enumerate(project['segments']):
         offset, size = spans[index]
         window = (starts[index], starts[index + 1] if index + 1 < len(starts) else total)
@@ -136,52 +144,83 @@ def build(project, words, duration):
             cursor += length
         captions += local
 
-        listed = segment.get('shots') or []
+        listed = [dict(shot) for shot in segment.get('shots') or []]
         if not listed:
             fail(f'第 {index + 1} 段没有分配镜头')
-        anchors = {0: window[0]}
-        search_from, illustrated = 0, 0
-        clauses = [start for start, _, _ in clause_spans(segment['text'])]
-        for number, shot in enumerate(listed):
-            # A shot starts with the clause that names it (or at the word itself when the clause already
-            # has a picture); `at` overrides, and shots with the same words share the time.
-            anchor = shot.get('at')
-            if not anchor and number and shot.get('says') != listed[number - 1].get('says'):
-                anchor = shot.get('says')
-            if anchor and number:
-                position = shown.find(norm(anchor), search_from)
-                if position < 0:
-                    fail(f'第 {index + 1} 段找不到镜头锚点“{anchor}”（镜头顺序要和文案顺序一致）')
-                search_from = position + 1
-                cut = position
-                if not shot.get('at'):
-                    start = max(c for c in clauses if c <= position)
-                    cut = start if start > illustrated else position
-                illustrated = position
-                anchors[number] = times[min(at_char(cut), offset + size - 1)][0]
-            elif not number and shot.get('says'):
-                illustrated = max(shown.find(norm(shot['says'])), 0)
+
+        def anchors_of(listed):
+            anchors = {0: window[0]}
+            search_from, illustrated = 0, 0
+            clauses = [start for start, _, _ in clause_spans(segment['text'])]
+            for number, shot in enumerate(listed):
+                # A shot starts with the clause that names it (or at the word itself when the clause already
+                # has a picture); `at` overrides, and shots with the same words share the time.
+                anchor = shot.get('at')
+                if not anchor and number and shot.get('says') != listed[number - 1].get('says'):
+                    anchor = shot.get('says')
+                if anchor and number:
+                    position = shown.find(norm(anchor), search_from)
+                    if position < 0:
+                        fail(f'第 {index + 1} 段找不到镜头锚点“{anchor}”（镜头顺序要和文案顺序一致）')
+                    search_from = position + 1
+                    cut = position
+                    if not shot.get('at'):
+                        start = max(c for c in clauses if c <= position)
+                        cut = start if start > illustrated else position
+                    illustrated = position
+                    anchors[number] = times[min(at_char(cut), offset + size - 1)][0]
+                elif not number and shot.get('says'):
+                    illustrated = max(shown.find(norm(shot['says'])), 0)
+            return anchors
+
+        anchors = anchors_of(listed)
+        while footage and segment.get('general'):   # a flash of an extra opening or closing picture
+            edges = sorted(anchors.items()) + [(len(listed), window[1])]
+            flash = next((number for (number, begin), (_, end) in zip(edges, edges[1:])
+                          if number and not listed[number].get('says')
+                          and end - begin < shot_limits(pace, listed[number]['src'])[0] - 0.2), None)
+            if flash is None:
+                break
+            adjustments.append(f'第 {index + 1} 段时间太短，去掉一个镜头')
+            del listed[flash]
+            anchors = anchors_of(listed)
+
         keys = sorted(anchors) + [len(listed)]
-        edges = [window[0]]
+        chosen, edges = [], [window[0]]
         for first, stop in zip(keys, keys[1:]):
             begin = anchors[first]
             end = anchors[stop] if stop < len(listed) else window[1]
             group = listed[first:stop]
+            if footage:
+                group, dropped = fit.trim(group, end - begin, pace)
+                if dropped:
+                    adjustments.append(f'第 {index + 1} 段时间不够，少用 {len(dropped)} 个同句镜头')
             fixed = sum(s.get('duration', 0) for s in group)
-            weights = sum(s.get('weight', 1) for s in group if 'duration' not in s)
+            loose = [s for s in group if 'duration' not in s]
+            weights = [s.get('weight', 1) for s in loose]
             free = end - begin - fixed
-            if free < -1e-6 or (weights and free <= 0):
+            if free < -1e-6 or (loose and free <= 0):
                 fail(f'第 {index + 1} 段固定镜头时长超过可用的 {end - begin:.2f} 秒')
+            if footage and loose:
+                limits = footage.limits(loose, pace)
+                lengths = iter(fit.share(weights, limits, free))
+            else:
+                lengths = iter(free * w / sum(weights) for w in weights)
             clock = begin
             for position, shot in enumerate(group):
-                if position == len(group) - 1:
-                    clock = end  # the last shot absorbs any remainder
-                elif 'duration' in shot:
-                    clock += shot['duration']
-                else:
-                    clock += free * shot.get('weight', 1) / weights
+                planned = shot['duration'] if 'duration' in shot else next(lengths)
+                clock = end if position == len(group) - 1 else clock + planned  # the last takes any remainder
+                if footage and not is_photo(shot['src']):
+                    need = (round(clock * fps) - round(edges[-1] * fps)) / fps
+                    wanted = shot.get('in')
+                    problem = footage.place(shot, need)
+                    if problem:
+                        shortfalls.append(f'第 {index + 1} 段“{shot.get("says", segment["text"])}”：{problem}')
+                    elif wanted is not None and abs(shot['in'] - wanted) > 0.01:
+                        adjustments.append(f'第 {index + 1} 段 {Path(shot["src"]).name} 入点 {wanted} → {shot["in"]}')
                 edges.append(clock)
-        for number, shot in enumerate(listed):
+                chosen.append(shot)
+        for number, shot in enumerate(chosen):
             first, stop = round(edges[number] * fps), round(edges[number + 1] * fps)
             if stop <= first:
                 fail(f'第 {index + 1} 段第 {number + 1} 个镜头时长为 0，请减少镜头')
@@ -193,7 +232,7 @@ def build(project, words, duration):
             shots.append(dict(shot, segment=index, start=first / fps, end=stop / fps, frames=stop - first))
 
         # `at`, `weight` and `duration` must not push a picture away from the words it illustrates.
-        mine, number = shots[-len(listed):], 0
+        mine, number = shots[-len(chosen):], 0
         while number < len(mine):
             says, stop = mine[number].get('says'), number + 1
             while stop < len(mine) and mine[stop].get('says') == says:
@@ -218,8 +257,10 @@ def build(project, words, duration):
         cue['end'] = min(end, following)
         if cue['end'] <= cue['start']:
             fail(f'字幕“{cue["text"]}”没有独立的时间区间')
+    if shortfalls:
+        fail('画面时长不够，换素材、加一个镜头或缩短这句：\n  ' + '\n  '.join(shortfalls))
     return {'duration': total, 'frames': frames, 'fps': fps, 'captions': captions, 'shots': shots,
-            'warnings': warnings}
+            'warnings': warnings, 'adjustments': adjustments}
 
 
 def stamp(seconds, ass=False):

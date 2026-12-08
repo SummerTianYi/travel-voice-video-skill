@@ -15,12 +15,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import timeline as tl
-from common import FFmpeg, fail, load_project, norm, read_json, resolve, script_text, write_json
+from common import (PAUSE_COMMA, PAUSE_STOP, STOPS, FFmpeg, fail, load_project, norm, read_json, resolve, script_text,
+                    write_json)
 
 TOLERANCE = 0.10            # a stretch of speech further than this from the median counts as uneven
 MIN_CHARS = 4               # shorter stretches are measured together with a neighbour
 LIMITS = (0.8, 1.25)        # beyond this, stretching becomes audible: re-synthesize instead
-PAUSE_COMMA, PAUSE_STOP = 0.15, 0.32    # pause after ， 、 ； / after 。？！
 LEAD, TAIL = 0.05, 0.2      # silence before the first and after the last word
 FRAME = 0.01                # analysis step
 HIGHPASS = 'highpass=f=90,highpass=f=90'   # TTS rumble below 90 Hz hides the pauses
@@ -29,7 +29,6 @@ SHORTEST_QUIET, BREATH_SPAN = 4, 25     # frames
 MARGIN = 0.04               # quiet audio kept around speech so that soft onsets and tails survive
 FADE = 0.008
 PAD = 0.1                   # silence fed to the stretcher so that it does not swallow the tail
-STOPS = '。？！?!.'
 
 
 def group(phrases, minimum=MIN_CHARS):
@@ -244,27 +243,35 @@ def level(ff, audio, words, phrases, target=None):
     return bytes(output), rate, new_words, report
 
 
+def run(project, voice, out, ff, target=None):
+    """Level the take in `voice` into the new folder `out` and return the report."""
+    voice, out = Path(voice).resolve(), Path(out)
+    if (out / 'voice.json').exists():
+        fail(f'{out} 已有配音，请换一个目录')
+    if not (voice / 'voice.json').is_file():
+        fail('需要 voice.json（由 speak.py 或 transcribe.py 生成）')
+    info = read_json(voice / 'voice.json')
+    words = [(w, float(a), float(b)) for w, a, b in info['words']]
+    # The configured speed is for synthesized speech; a real recording keeps its own.
+    if not target and str(info.get('source', '')).startswith('doubao'):
+        target = project['voice']['target_cps']
+    pcm, rate, new_words, report = level(ff, resolve(voice, info['audio']), words, phrases_of(project, words), target)
+    out.mkdir(parents=True, exist_ok=True)
+    write_pcm(out / 'voice.wav', pcm, rate)
+    info.update(audio='voice.wav', duration=len(pcm) / 2 / rate, words=new_words, pace=report)
+    write_json(out / 'voice.json', info)
+    return report
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--project', type=Path, required=True)
     p.add_argument('--voice', type=Path, required=True, help='含 voice.json 的配音目录')
     p.add_argument('--out', type=Path, required=True, help='匀速后的新配音目录')
-    p.add_argument('--target', type=float, help='目标语速（字/秒），默认取各段中位数')
+    p.add_argument('--target', type=float, help='目标语速（字/秒），默认用 voice.target_cps')
     p.add_argument('--ffmpeg-dir')
     args = p.parse_args(argv)
-    if (args.out / 'voice.json').exists():
-        fail(f'{args.out} 已有配音，请换一个目录')
-    if not (args.voice / 'voice.json').is_file():
-        fail('需要 voice.json（由 speak.py 或 transcribe.py 生成）')
-    project = load_project(args.project)
-    info = read_json(args.voice / 'voice.json')
-    words = [(w, float(a), float(b)) for w, a, b in info['words']]
-    pcm, rate, new_words, report = level(FFmpeg(args.ffmpeg_dir), resolve(args.voice.resolve(), info['audio']),
-                                         words, phrases_of(project, words), args.target)
-    args.out.mkdir(parents=True, exist_ok=True)
-    write_pcm(args.out / 'voice.wav', pcm, rate)
-    info.update(audio='voice.wav', duration=len(pcm) / 2 / rate, words=new_words, pace=report)
-    write_json(args.out / 'voice.json', info)
+    report = run(load_project(args.project), args.voice, args.out, FFmpeg(args.ffmpeg_dir), args.target)
     print(f"语速范围 {report['range_before']} → {report['range_after']} 字/秒，目标 {report['target_cps']}；"
           f"时长 {report['seconds_before']} → {report['seconds_after']} 秒")
     if report['still_uneven']:

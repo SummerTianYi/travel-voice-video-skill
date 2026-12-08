@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
+os.environ['TRAVEL_VIDEO_CONFIG'] = os.devnull + '.missing'   # tests ignore this machine's settings
 import check  # noqa: E402
 import common  # noqa: E402
 import materials  # noqa: E402
@@ -423,6 +424,126 @@ class PaceTests(unittest.TestCase):
     def test_continuous_speech_is_never_cut(self):
         _, _, _, report = self.level([(0.1, 2.5), (3.1, 4.3)], [(0.1, 1.3), (1.3, 2.5), (3.1, 4.3)])
         self.assertEqual(report['run_on'], ['想去广东看看，一路都是美食。'])
+
+
+class FitTests(unittest.TestCase):
+    PACE = common.DEFAULTS['pace']
+
+    def footage(self, **clips):
+        import fit
+        return fit.Footage({Path(name + '.mp4').resolve(): {'usable': True, 'seconds': 40, 'parts': [
+            {'from': a, 'to': b, 'shows': [tag]} for a, b, tag in parts]} for name, parts in clips.items()})
+
+    def test_start_point_is_chosen_among_stretches_showing_the_words(self):
+        footage = self.footage(hotel=[(0, 5, '客房'), (7, 12, '泳池')])
+        shot = {'src': 'hotel.mp4', 'says': '露天泳池'}
+        self.assertIsNone(footage.place(shot, 2.0))
+        self.assertEqual(shot['in'], 7)
+        again = {'src': 'hotel.mp4', 'says': '露天泳池'}
+        footage.place(again, 2.0)
+        self.assertEqual(again['in'], 9)   # never the same seconds twice
+
+    def test_the_rarer_thing_named_picks_the_stretch(self):
+        footage = self.footage(hotel=[(0, 6, '客房'), (7, 11, '露台'), (12, 18, '客房')])
+        shot = {'src': 'hotel.mp4', 'says': '客房带露台'}
+        footage.place(shot, 1.5)
+        self.assertEqual(shot['in'], 7)
+
+    def test_a_start_on_the_boundary_belongs_to_the_later_stretch(self):
+        footage = self.footage(bridge=[(0, 2, '大桥'), (2, 3.7, '大桥')])
+        group = [{'src': 'bridge.mp4', 'in': 0.0, 'says': '大桥'}, {'src': 'bridge.mp4', 'in': 2.0, 'says': '大桥'}]
+        self.assertEqual([round(hard, 2) for _, hard in footage.limits(group, self.PACE)], [2.0, 1.7])
+
+    def test_a_start_that_would_run_past_the_stretch_is_moved_back(self):
+        footage = self.footage(food=[(4, 6, '海鲜')])
+        shot = {'src': 'food.mp4', 'in': 5.5, 'says': '海鲜'}
+        self.assertIsNone(footage.place(shot, 1.5))
+        self.assertEqual(shot['in'], 4.5)
+        self.assertIn('没有剩下', footage.place({'src': 'food.mp4', 'says': '海鲜'}, 1.5))
+
+    def test_time_goes_to_the_shot_that_has_footage_for_it(self):
+        import fit
+        self.assertEqual(fit.share([1, 1], [(1.2, 1.2), (2.5, 8)], 3.2), [1.2, 2.0])
+
+    def test_second_shot_of_the_same_words_is_dropped_when_too_short(self):
+        import fit
+        group = [{'src': 'a.mp4', 'says': '海鲜'}, {'src': 'b.mp4', 'says': '海鲜'}]
+        self.assertEqual(len(fit.trim(group, 1.4, self.PACE)[0]), 1)
+        self.assertEqual(len(fit.trim(group, 2.4, self.PACE)[0]), 2)
+
+    def test_every_shortage_is_reported_at_once(self):
+        footage = self.footage(a=[(0, 0.5, '大海')], b=[(0, 0.5, '客房')])
+        data = project([{'text': '清晨去看一看大海。', 'shots': [{'src': 'a.mp4', 'says': '大海'}]},
+                        {'text': '晚上住进海景客房。', 'shots': [{'src': 'b.mp4', 'says': '客房'}]}])
+        words, length = timeline.estimate_words(data)
+        with self.assertRaises(SystemExit) as caught:
+            timeline.build(data, words, length, footage)
+        self.assertIn('第 1 段', str(caught.exception))
+        self.assertIn('第 2 段', str(caught.exception))
+
+    def test_preview_timing_follows_the_levelled_pace(self):
+        data = project([{'text': '一二三四五，六七八九十。', 'shots': []}])
+        _, length = timeline.estimate_words(data, cps=5)
+        self.assertAlmostEqual(length, 0.05 + 2.0 + common.PAUSE_COMMA + common.PAUSE_STOP)
+
+
+class MemoryTests(unittest.TestCase):
+    def register(self, folder, items):
+        path = folder / 'materials.json'
+        common.write_json(path, {'folder': '.', 'items': items})
+        return path
+
+    def test_notes_are_recorded_and_remembered_by_content(self):
+        import materials
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            path = self.register(temp, [{'file': 'a.jpg', 'id': 'A', 'usable': None, 'shows': []},
+                                        {'file': 'b.mp4', 'id': 'B', 'usable': None, 'shows': [], 'seconds': 12.0},
+                                        {'file': 'c.jpg', 'id': 'C', 'usable': None, 'shows': []}])
+            materials.apply('1 ok 广州塔，夜景\n2 ok 0-5:泳池; 7-11.8:客房,露台\n3 no 图库水印', path, temp / 'lib.json')
+            items = common.read_json(path)['items']
+            self.assertEqual(items[0]['shows'], ['广州塔', '夜景'])
+            self.assertEqual(items[1]['parts'][1], {'from': 7.0, 'to': 11.8, 'shows': ['客房', '露台']})
+            self.assertEqual((items[2]['usable'], items[2]['reason']), (False, '图库水印'))
+            self.assertEqual(sorted(common.read_json(temp / 'lib.json')), ['A', 'B', 'C'])
+
+    def test_one_bad_line_writes_nothing(self):
+        import materials
+        with tempfile.TemporaryDirectory() as temp:
+            path = self.register(Path(temp), [{'file': 'b.mp4', 'usable': None, 'shows': [], 'seconds': 12.0}])
+            before = path.read_text(encoding='utf-8')
+            for line in ('1 ok 泳池', '1 ok 0-20:泳池', '2 ok 大海', '1 no'):
+                with self.assertRaises(SystemExit):
+                    materials.apply(line, path)
+            self.assertEqual(path.read_text(encoding='utf-8'), before)
+
+    def test_versions_never_overwrite_and_paced_audio_is_not_a_take(self):
+        import make
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            for name, extra in (('voice_v1', {}), ('voice_v3', {'pace': {}})):
+                (temp / name).mkdir()
+                (temp / name / 'voice.wav').write_bytes(b'')
+                common.write_json(temp / name / 'voice.json', dict(fingerprint='x', **extra))
+            self.assertEqual(make.find_take(temp, 'x').name, 'voice_v1')
+            self.assertIsNone(make.find_take(temp, 'y'))
+            self.assertEqual(make.next_folder(temp, 'voice_v').name, 'voice_v4')
+            self.assertEqual(make.next_folder(temp, 'out_v').name, 'out_v1')
+
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_letterboxed_footage_is_pointed_out(self):
+        import materials
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            ff = common.FFmpeg()
+            ff.run('-f', 'lavfi', '-i', 'color=c=white:s=320x180:d=1', '-vf', 'pad=320:240:0:30', temp / 'boxed.mp4')
+            ff.run('-f', 'lavfi', '-i', 'color=c=white:s=320x240:d=1', temp / 'full.mp4')
+            data = {'folder': '.', 'items': [{'file': name, 'usable': True, 'seconds': 1.0}
+                                             for name in ('boxed.mp4', 'full.mp4')]}
+            found = materials.letterboxed(data, temp / 'materials.json', [1, 2])
+            self.assertEqual(len(found), 1)
+            self.assertIn('1 的 0-1 秒有黑边', found[0])
 
 
 class SafetyTests(unittest.TestCase):

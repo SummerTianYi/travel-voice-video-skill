@@ -11,7 +11,7 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 
 - **视频为主，图片补缺。** 视频画面占比越高越好；只有这句话没有可用视频时才用图片。
 - **句句有图。** 没有合格画面的地点、美食、卖点不写进文案；不出“待补”占位图，不用无关或别处画面顶替。
-- **图片只平移，不缩放。** 横图从左往右，竖图从上往下，匀速、慢速。
+- **图片只平移，不缩放。** 横图左右移、竖图上下移，方向逐张随机，匀速、慢速。
 - **全程匀速。** 开头不能慢条斯理、进入介绍后突然变快（脚本处理，试听确认）。
 - **不捏造**价格、团期、行程、地点或服务承诺。沿用用户已确认的稿件；稿件里有内容缺画面时先说明。
 
@@ -80,11 +80,11 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 | `audio` | `music` `music_start` `music_below_voice_db` `duck` `target_lufs` `true_peak` |
 | `pace` | 视频镜头 `min_shot` `max_shot`（1–2.5 秒），图片镜头 `min_photo` `max_photo`（2.5–3.5 秒），全片 `min_total` `max_total`；全片超出范围或镜头明显过短，质检不通过 |
 | `segments[]` | `text` 字幕原文；`general` 仅限开场和结尾；`speak` 仅在需要改读法时填；`captions` 手动断句；`shots[]` |
-| `shots[]` | `src`；`says` 对应的文字；视频 `in` 入点（可不写，脚本在登记片段里自动选）；`focus` [x,y] 裁切或平移的中心；`at` `duration` `weight` 手动调时间；照片 `motion` pan（默认）/still、`crop`；`fit` blur（清晰窗口加模糊衬底，配 `box_ratio` `box_y`）/cover（铺满）：照片和横屏视频默认 blur，竖屏视频默认 cover；`note` |
+| `shots[]` | `src`；`says` 对应的文字；视频 `in` 入点（可不写，脚本在登记片段里自动选）；`focus` [x,y] 裁切或平移的中心；`at` `duration` `weight` 手动调时间；照片 `motion` pan（默认）/still、`direction` forward/reverse（默认随机）、`crop`；`fit` blur（清晰窗口加模糊衬底，配 `box_ratio` `box_y`）/cover（铺满）：照片和横屏视频默认 blur，竖屏视频默认 cover；`note` |
 
 - 镜头从点到它的那个短句开头切入，顺序要和文案一致；`says` 相同的镜头平分时间。
 - 窗口比例：横图和横屏视频 3:4，竖图 1:1。横屏视频主体被两侧裁掉时设 `box_ratio: 1.0`。放大超过 2.5 倍提醒，超过 4 倍拒绝。
-- 地名读音优先用 `voice.pronunciations`。`speak` 尽量与 `text` 等长，否则时间按比例映射。
+- 多音字和生僻地名记进 `references/pronunciations.json`（长期生效）：值是同音字（只换进配音，字幕不变，字数相同），没有可靠同音字时写 `(pin1)(yin1)`。预览里提示“容易读错”的字，以及你拿不准的地名，配音前查准再记；用户纠正过的读音一律记入。`speak` 只改单个项目，尽量与 `text` 等长。
 - GPT-SoVITS 逐段 WAV 直接交给 render.py 时，段内字幕时间按字数估算，需试看同步。
 
 ## 旧版用法

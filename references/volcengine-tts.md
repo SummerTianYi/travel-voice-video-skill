@@ -17,7 +17,7 @@
 | 语言与音频 | `language_code: "zh"`；`output_format: {"format": "pcm", "sample_rate": 24000}` |
 | 语气 | `voice_settings.instructions`，与正文分开；正文保持定稿 |
 | 语速 | `voice_settings.speed`，从 1.0 起步；正式样片用过 0.96。同一请求内仍会有快慢起伏，配音后用 `pace.py` 匀速 |
-| 读音 | `pronunciation_dictionary.tone`，如 `那琴/(na4)(qin2)` |
+| 读音 | `pronunciation_dictionary.tone`，如 `那琴/(na4)(qin2)`；常用词放 `pronunciations.json`，优先换同音字（不依赖字典是否生效） |
 | 时间轴 | `enable_subtitle: true` |
 | 句间停顿 | `silence_duration`（毫秒） |
 

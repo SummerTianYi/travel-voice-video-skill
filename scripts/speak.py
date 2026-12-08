@@ -15,7 +15,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from common import claim_warnings, fail, load_project, norm, read_json, script_text, write_json
+from common import claim_warnings, fail, lexicon, load_project, norm, read_json, script_text, write_json
 
 MODEL = 'doubao-seed-tts-3.0'
 URL = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice}/streaming'
@@ -34,8 +34,12 @@ def build_request(project):
         instructions = [instructions[0] + PACE, *instructions[1:]] if instructions else [PACE]
     if instructions:
         body['voice_settings']['instructions'] = instructions
-    if voice['pronunciations']:
-        body['pronunciation_dictionary'] = {'tone': voice['pronunciations']}
+    tones = list(voice['pronunciations'])
+    listed = {t.split('/')[0] for t in tones}
+    tones += [f'{word}/{reading}' for word, reading in lexicon().items()
+              if reading.startswith('(') and word in body['text'] and word not in listed]
+    if tones:
+        body['pronunciation_dictionary'] = {'tone': tones}
     return URL.format(voice=voice['voice_id']), body
 
 

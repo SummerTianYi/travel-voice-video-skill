@@ -5,6 +5,7 @@ Preview only:  render.py --project project.json --out OUT_DIR --preview
 Legacy mode:   render.py --scenes scenes.json --voice-dir DIR --font FONT --output a.mp4 --narration a.wav
 """
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -198,11 +199,29 @@ def motion_mode(shot):
     return mode
 
 
+def choose_directions(shots):
+    """Vary which way photos move: looks random, stays the same on re-render, never three alike in a row."""
+    recent = []
+    for number, shot in enumerate(shots):
+        if not is_image(shot['src']) or motion_mode(shot) == 'still':
+            continue
+        way = shot.get('direction')
+        if way not in (None, 'forward', 'reverse'):
+            fail(f'direction 只能是 forward/reverse: {way}')
+        if way is None:
+            seed = hashlib.sha1(f"{Path(shot['src']).name}:{number}".encode('utf-8')).digest()[0]
+            way = 'reverse' if seed & 1 else 'forward'
+            if recent[-2:] == [way, way]:
+                way = 'forward' if way == 'reverse' else 'reverse'
+            shot['direction'] = way
+        recent.append(way)
+
+
 def pan_plan(shot, size, box, seconds):
     """Scale a photo over its window and choose a constant-speed path across it.
 
     Returns the scaled size, the start and end corner of the window, and whether it moves.
-    Landscape photos are read left to right, portrait ones top to bottom.
+    Landscape photos move sideways, portrait ones up or down; direction "reverse" flips the way.
     """
     (width, height), (box_width, box_height) = size, box
     axis = 1 if width / height < PORTRAIT_BELOW else 0
@@ -221,6 +240,8 @@ def pan_plan(shot, size, box, seconds):
     span = min(spare[axis], round(box[axis] * PAN_SPEED * seconds))
     first = min(max(round(spare[axis] * focus[axis] - span / 2), 0), spare[axis] - span)
     start[axis], end[axis] = first, first + span
+    if shot.get('direction') == 'reverse':
+        start, end = end, start
     return tuple(scaled), tuple(start), tuple(end), span > 0
 
 
@@ -486,6 +507,7 @@ def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None
         for shot in plan['shots']:
             shot['fps'] = plan['fps']
         check_sources(ff, plan['shots'])
+        choose_directions(plan['shots'])
         if matched:
             plan['warnings'] += check_materials(project, plan['shots'])
         plan['video_share'] = video_share(plan['shots'])

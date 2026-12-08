@@ -139,6 +139,29 @@ class FitTests(unittest.TestCase):
             render.fit_mode({'fit': 'stretch'})
 
 
+class ReadingTests(unittest.TestCase):
+    def project(self, text):
+        from common import DEFAULTS, merge
+        return merge(DEFAULTS, {'segments': [{'text': text}]})
+
+    def test_known_words_are_respelled_for_the_voice_only(self):
+        import speak
+        project = self.project('上太姥山看云海')
+        _, body = speak.build_request(project)
+        self.assertIn('太母山', body['text'])
+        self.assertEqual(project['segments'][0]['text'], '上太姥山看云海')
+
+    def test_pinyin_entries_go_to_the_dictionary(self):
+        import speak
+        _, body = speak.build_request(self.project('住在那琴半岛'))
+        self.assertEqual(body['pronunciation_dictionary']['tone'], ['那琴/(na4)(qin2)'])
+
+    def test_unlisted_tricky_character_is_flagged(self):
+        from common import claim_warnings
+        self.assertTrue(any('歙' in w for w in claim_warnings(self.project('走进歙县古城'))))
+        self.assertFalse(any('容易读错' in w for w in claim_warnings(self.project('上太姥山看云海'))))
+
+
 class PanTests(unittest.TestCase):
     def plan(self, size, seconds=2.5, box=(2160, 2880), **shot):
         import render
@@ -167,6 +190,25 @@ class PanTests(unittest.TestCase):
         _, start, end, moving = self.plan((900, 1200))
         self.assertTrue(moving)
         self.assertGreater(end[1], start[1])
+
+    def test_reverse_runs_the_same_path_backwards(self):
+        for size, box in (((1280, 853), (2160, 2880)), ((800, 1200), (2160, 2160))):
+            _, start, end, _ = self.plan(size, box=box)
+            _, back_start, back_end, _ = self.plan(size, box=box, direction='reverse')
+            self.assertEqual((back_start, back_end), (end, start))
+
+    def test_directions_vary_repeatably(self):
+        import render
+        def ways(**extra):
+            shots = [dict({'src': f'{i}.jpg'}, **extra) for i in range(30)]
+            render.choose_directions(shots)
+            return [s.get('direction') for s in shots]
+        chosen = ways()
+        self.assertEqual(chosen, ways())
+        self.assertEqual(set(chosen), {'forward', 'reverse'})
+        self.assertFalse(any(len(set(chosen[i:i + 3])) == 1 for i in range(28)))
+        self.assertEqual(set(ways(direction='forward')), {'forward'})
+        self.assertEqual(set(ways(motion='still')), {None})
 
     def test_still_on_request(self):
         for shot in ({'motion': 'still'}, {'zoom': 'none'}):

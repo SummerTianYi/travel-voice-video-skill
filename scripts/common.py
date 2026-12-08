@@ -30,7 +30,10 @@ DEFAULTS = {
 
 CLAIM_WORDS = ('最好', '最佳', '最低价', '第一', '唯一', '顶级', '国家级', '首选', '绝对', '100%')
 PROMISE_WORDS = ('强制购物', '隐形消费', '划算', '保证', '全包', '纯玩', '星级')
-UNFILLED = ('待补', '待填', '示例', '以旅行社提供为准')
+UNFILLED = ('待补', '待填', '示例', '以旅行社提供为准', 'XX')
+# word -> same-sounding characters to synthesise instead, or "(pin1)(yin1)" for the request dictionary
+LEXICON = Path(__file__).resolve().parent.parent / 'references' / 'pronunciations.json'
+TRICKY = '姥蚌铅歙黟漯泌莘涡筠枞荥浒圩峒垌埔'   # rare or many-reading characters seen in place names
 CLAUSE_BREAKS = r'[，。！？；、,.!?;…：:]'
 PHOTO_TYPES = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif'}  # gif is a clip
 STOPS = '。？！?!.'
@@ -135,8 +138,21 @@ def display_size(stream):
     return (height, width) if int(float(turned)) % 180 else (width, height)
 
 
+def lexicon():
+    words = read_json(LEXICON)
+    for word, reading in words.items():
+        if not reading.startswith('(') and len(reading) != len(word):
+            fail(f'读音表“{word}”的替换字数必须相同，否则字幕时间会错位')
+    return words
+
+
 def spoken(segment):
-    return segment.get('speak') or segment['text']
+    """Text sent to the voice; captions keep segment['text']."""
+    text = segment.get('speak') or segment['text']
+    for word, reading in lexicon().items():
+        if not reading.startswith('('):
+            text = text.replace(word, reading)
+    return text
 
 
 def script_text(project):
@@ -159,6 +175,12 @@ def claim_warnings(project):
         warnings.append('顶部资质标注还是占位文字，换成旅行社全称和许可证号')
     if 'placeholder' in Path(project['audio']['music'] or '').name:
         warnings.append('配乐是占位音乐，发布前换成可商用的曲子')
+    unread = script_text(project)
+    for word in lexicon():
+        unread = unread.replace(word, '')
+    tricky = sorted({c for c in unread if c in TRICKY})
+    if tricky:
+        warnings.append(f'“{"、".join(tricky)}”容易读错：配音前查准读法，记进 references/pronunciations.json')
     return warnings
 
 

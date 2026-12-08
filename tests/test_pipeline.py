@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import shutil
 import struct
@@ -381,26 +382,47 @@ class PaceTests(unittest.TestCase):
         self.assertAlmostEqual(middle, 5.0)
         self.assertEqual([u['members'] for u in off], [[0]])
 
-    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
-    def test_leveling_evens_rate_and_keeps_timestamps_ordered(self):
+    def level(self, voiced, stamps):
+        """Narration with TTS-like rumble under it: `voiced` is where sound really is, `stamps` what TTS reports."""
         import pace
+        rate, length = 24000, voiced[-1][1] + 0.2
+        samples = []
+        for i in range(int(rate * length)):
+            t = i / rate
+            value = 600 * math.sin(2 * math.pi * 50 * t)
+            if any(a <= t < b for a, b in voiced):
+                value += 6000 * math.sin(2 * math.pi * 300 * t)
+            samples.append(int(value))
+        data = project([{'text': '想去广东看看，一路都是美食。', 'shots': []},
+                        {'text': '海边住上一晚。', 'shots': []}])
+        chars = common.norm('想去广东看看一路都是美食海边住上一晚')
+        timed = [(c, a + i % 6 * (b - a) / 6, a + (i % 6 + 1) * (b - a) / 6)
+                 for i, c in enumerate(chars) for a, b in [stamps[i // 6]]]
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / 'voice.wav'
-            with wave.open(str(source), 'wb') as out:
-                out.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
-                out.writeframes(struct.pack('<h', 3000) * int(24000 * 5.8))
-            data = project([{'text': '想去广东看看，一路都是美食。', 'shots': []},
-                            {'text': '海边住上一晚。', 'shots': []}])
-            spans = [(0.0, 1.6), (2.2, 3.4), (4.0, 5.2)]
-            chars = common.norm('想去广东看看一路都是美食海边住上一晚')
-            timed = [(c, a + i % 6 * (b - a) / 6, a + (i % 6 + 1) * (b - a) / 6)
-                     for i, c in enumerate(chars) for a, b in [spans[i // 6]]]
-            pcm, rate, moved, report = pace.level(common.FFmpeg(), source, timed, pace.phrases_of(data, timed))
-            self.assertLess(report['range_after'][1] - report['range_after'][0],
-                            report['range_before'][1] - report['range_before'][0])
-            self.assertEqual(report['still_uneven'], [])
-            self.assertTrue(all(a[1] <= b[1] for a, b in zip(moved, moved[1:])))
-            self.assertLessEqual(moved[-1][2], len(pcm) / 2 / rate + 0.01)
+            pace.write_pcm(source, struct.pack(f'<{len(samples)}h', *samples), rate)
+            return pace.level(common.FFmpeg(), source, timed, pace.phrases_of(data, timed))
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_leveling_evens_rate_and_pauses_despite_rumble_and_early_timestamps(self):
+        import pace
+        voiced = [(0.1, 1.6), (2.2, 3.2), (3.8, 5.0)]
+        pcm, rate, moved, report = self.level(voiced, [(0.1, 1.6), (2.2, 2.9), (3.8, 5.0)])
+        self.assertEqual(report['still_uneven'], [])
+        self.assertEqual(report['run_on'], [])
+        # Judged by the audio (6 characters per second there), not by the early timestamp (8.6).
+        self.assertLess(report['range_before'][1], 6.5)
+        self.assertLess(report['range_after'][1] / report['range_after'][0], 1.1)
+        gaps = [(b - a) * pace.FRAME for a, b in pace.silences(pace.loudness(pcm, rate)) if a > 10 and b - a > 8]
+        for gap, wanted in zip(gaps, [pace.PAUSE_COMMA, pace.PAUSE_STOP]):
+            self.assertAlmostEqual(gap, wanted, delta=0.04)
+        self.assertTrue(all(a[1] <= b[1] for a, b in zip(moved, moved[1:])))
+        self.assertLessEqual(moved[-1][2], len(pcm) / 2 / rate + 0.01)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_continuous_speech_is_never_cut(self):
+        _, _, _, report = self.level([(0.1, 2.5), (3.1, 4.3)], [(0.1, 1.3), (1.3, 2.5), (3.1, 4.3)])
+        self.assertEqual(report['run_on'], ['想去广东看看，一路都是美食。'])
 
 
 class SafetyTests(unittest.TestCase):

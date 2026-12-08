@@ -4,7 +4,7 @@
     "voice_id": "multi_female_mizai_v3_uranus_bigtts",
     "speed": 1.0,
     "silence_duration": 150,
-    "instructions": ["用亲切、放松的旅行博主口吻，像对朋友分享旅行见闻，随语义调整重音和停顿。"],
+    "instructions": ["用平稳清晰的中文旅游解说语气，亲切自然。从第一个字到最后一个字保持同一语速，每个短句节奏一致，不加快、不放慢、不拖长尾音。"],
     "pronunciations": ["那琴/(na4)(qin2)"]
   },
   "materials": "materials.json",

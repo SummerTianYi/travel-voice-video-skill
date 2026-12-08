@@ -1,26 +1,33 @@
-"""Even out the speaking rate of a finished narration, phrase by phrase, keeping word timestamps in step.
+"""Even out the speaking rate of a finished narration and give every pause the same length.
 
-TTS often reads the opening slowly and lists quickly. This measures characters per second for each phrase,
-time-stretches (pitch preserved) towards one target and caps long pauses. The source voice is not changed.
+TTS drifts: a slow opening, rushed lists, gaps of every size. The narration is cut only where the audio
+is actually quiet, each stretch of speech is time-stretched (pitch preserved) towards one rate measured
+on the audio itself, and pauses are rebuilt from the punctuation. The voice is not changed.
 """
 import argparse
+import math
 import re
 import statistics
 import wave
 from array import array
+from bisect import bisect_right
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import timeline as tl
 from common import FFmpeg, fail, load_project, norm, read_json, resolve, script_text, write_json
 
-TOLERANCE = 0.15            # a phrase further than this from the median counts as uneven
-MIN_CHARS = 4               # shorter phrases are measured together with a neighbour
-LIMITS = (0.75, 1.35)       # beyond this, stretching becomes audible: re-synthesize instead
-PAUSE_LIST, PAUSE_COMMA, PAUSE_STOP = 0.3, 0.22, 0.35   # longest pause kept after 、 / ， / 。
-FRAME = 0.01                # analysis step for finding silence
-QUIET = 0.01                # a frame below this share of the loudest frame is silence (-40 dB)
-MARGIN = 0.03               # quiet audio kept around speech so that soft onsets and tails survive
+TOLERANCE = 0.10            # a stretch of speech further than this from the median counts as uneven
+MIN_CHARS = 4               # shorter stretches are measured together with a neighbour
+LIMITS = (0.8, 1.25)        # beyond this, stretching becomes audible: re-synthesize instead
+PAUSE_COMMA, PAUSE_STOP = 0.15, 0.32    # pause after ， 、 ； / after 。？！
+LEAD, TAIL = 0.05, 0.2      # silence before the first and after the last word
+FRAME = 0.01                # analysis step
+HIGHPASS = 'highpass=f=90,highpass=f=90'   # TTS rumble below 90 Hz hides the pauses
+QUIET_DB, BREATH_DB = -32, -22    # relative to the loud level of the recording
+SHORTEST_QUIET, BREATH_SPAN = 4, 25     # frames
+MARGIN = 0.04               # quiet audio kept around speech so that soft onsets and tails survive
+FADE = 0.008
 PAD = 0.1                   # silence fed to the stretcher so that it does not swallow the tail
 STOPS = '。？！?!.'
 
@@ -68,7 +75,7 @@ def phrases_of(project, words):
             continue
         found.append({'text': clause, 'chars': size, 'start': times[position][0],
                       'end': times[position + size - 1][1],
-                      'pause': PAUSE_STOP if any(c in STOPS for c in clause) else PAUSE_LIST if '、' in clause else PAUSE_COMMA})
+                      'pause': PAUSE_STOP if any(c in STOPS for c in clause) else PAUSE_COMMA})
         position += size
     return found
 
@@ -76,6 +83,12 @@ def phrases_of(project, words):
 def read_pcm(path):
     with wave.open(str(path), 'rb') as source:
         return source.readframes(source.getnframes()), source.getframerate()
+
+
+def write_pcm(path, pcm, rate):
+    with wave.open(str(path), 'wb') as target:
+        target.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+        target.writeframes(pcm)
 
 
 def loudness(pcm, rate):
@@ -86,35 +99,76 @@ def loudness(pcm, rate):
             for i in range(0, len(samples), size)]
 
 
-def cut_points(frames, phrases):
-    """Cut between neighbouring phrases at the quietest frame near their timestamps; nothing is dropped."""
-    cuts = [0]
-    for left, right in zip(phrases, phrases[1:]):
-        low = max(cuts[-1] + 1, int((left['end'] - 0.08) / FRAME))
-        high = min(len(frames) - 1, max(low, int((max(right['start'], left['end']) + 0.08) / FRAME)))
-        quietest = min(frames[low:high + 1])
-        calm = [i for i in range(low, high + 1) if frames[i] <= quietest * 1.5 + 1]
-        cuts.append(calm[len(calm) // 2])
-    return cuts + [len(frames)]
+def thresholds(frames):
+    loud = sorted(frames)[int(0.99 * (len(frames) - 1))]
+    return loud * 10 ** (QUIET_DB / 20), loud * 10 ** (BREATH_DB / 20)
 
 
-def voiced(frames, first, last, threshold):
-    """Frame range holding speech between two cuts."""
-    loud = [i for i in range(first, last) if frames[i] > threshold]
+def silences(frames):
+    """Quiet frame ranges; two ranges separated only by a breath count as one."""
+    quiet, breath = thresholds(frames)
+    runs, start = [], None
+    for index, value in enumerate(frames + [math.inf]):
+        if value < quiet:
+            start = index if start is None else start
+        elif start is not None:
+            runs.append([start, index])
+            start = None
+    joined = []
+    for first, last in runs:
+        if joined and first - joined[-1][1] <= BREATH_SPAN and max(frames[joined[-1][1]:first]) < breath:
+            joined[-1][1] = last
+        else:
+            joined.append([first, last])
+    return [(a, b) for a, b in joined if b - a >= SHORTEST_QUIET]
+
+
+def spans(frames, phrases):
+    """Stretches of speech bounded by real pauses.
+
+    Word timestamps only say where to look: TTS often ends a phrase too early. Where the voice runs
+    straight on over a punctuation mark, the two phrases stay in one stretch and are never cut apart.
+    """
+    quiet, _ = thresholds(frames)
+    loud = [i for i, value in enumerate(frames) if value >= quiet]
     if not loud:
-        return first, last
-    margin = round(MARGIN / FRAME)
-    return max(first, loud[0] - margin), min(last, loud[-1] + 1 + margin)
+        fail('配音里没有可识别的人声')
+    gaps, finish = silences(frames), loud[-1] + 1
+    found, members, first = [], [], loud[0]
+    for index, phrase in enumerate(phrases):
+        members.append(index)
+        if index + 1 == len(phrases):
+            pause = (finish, finish)
+        else:
+            low, high = (phrase['end'] - 0.15) / FRAME, (phrases[index + 1]['start'] + 0.1) / FRAME
+            near = [g for g in gaps if low <= g[0] <= high and g[0] > first and g[1] < finish]
+            if not near:
+                continue
+            pause = max(near, key=lambda g: g[1] - g[0])
+        found.append({'phrases': members, 'chars': sum(phrases[k]['chars'] for k in members),
+                      'text': ''.join(phrases[k]['text'] for k in members), 'first': first, 'last': pause[0]})
+        members, first = [], pause[1]
+    return found
+
+
+def rates(found):
+    return measure([(s['chars'], s['first'] * FRAME, s['last'] * FRAME) for s in found])
+
+
+def faded(pcm, rate):
+    samples = array('h', pcm)
+    ramp = min(round(FADE * rate), len(samples) // 2)
+    for i in range(ramp):
+        samples[i] = int(samples[i] * i / ramp)
+        samples[-1 - i] = int(samples[-1 - i] * i / ramp)
+    return samples.tobytes()
 
 
 def stretch(ff, work, pcm, rate, factor, threshold):
-    with wave.open(str(work / 'piece.wav'), 'wb') as piece:
-        piece.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
-        piece.writeframes(pcm + b'\0\0' * round(PAD * rate))
+    write_pcm(work / 'piece.wav', pcm + b'\0\0' * round(PAD * rate), rate)
     ff.run('-i', work / 'piece.wav', '-af', f'atempo={factor:.4f}', '-c:a', 'pcm_s16le', work / 'out.wav')
     out, _ = read_pcm(work / 'out.wav')
-    frames = loudness(out, rate)
-    loud = [i for i, value in enumerate(frames) if value > threshold]
+    loud = [i for i, value in enumerate(loudness(out, rate)) if value > threshold]
     needed = (loud[-1] + 1) * round(rate * FRAME) * 2 if loud else 0
     return out[:max(needed, round(len(pcm) / 2 / factor) * 2)]
 
@@ -123,61 +177,70 @@ def level(ff, audio, words, phrases, target=None):
     """Return (pcm, rate, new_words, report)."""
     with TemporaryDirectory(prefix='pace_') as temp:
         work = Path(temp)
-        ff.run('-i', audio, '-ac', 1, '-c:a', 'pcm_s16le', work / 'source.wav')
+        ff.run('-i', audio, '-ac', 1, '-af', HIGHPASS, '-c:a', 'pcm_s16le', work / 'source.wav')
         pcm, rate = read_pcm(work / 'source.wav')
         total = len(pcm) / 2 / rate
-        units = measure([(p['chars'], p['start'], p['end']) for p in phrases])
+        frames = loudness(pcm, rate)
+        quiet, _ = thresholds(frames)
+        found = spans(frames, phrases)
+        units = rates(found)
         target = target or statistics.median(u['rate'] for u in units)
         factor, limited = {}, []
         for unit in units:
             wanted = target / unit['rate']
             used = min(max(wanted, LIMITS[0]), LIMITS[1])
             if abs(used - wanted) > 1e-6:
-                limited.append(''.join(phrases[i]['text'] for i in unit['members']))
+                limited.append(''.join(found[i]['text'] for i in unit['members']))
             for i in unit['members']:
                 factor[i] = used
 
-        frames = loudness(pcm, rate)
-        threshold = max(frames) * QUIET
-        cuts = cut_points(frames, phrases)
-        cores = [voiced(frames, a, b, threshold) for a, b in zip(cuts, cuts[1:])]
-        output, pieces, clock = bytearray(), [], 0.0
-        for i, phrase in enumerate(phrases):
-            begin, finish = cores[i][0] * FRAME, min(cores[i][1] * FRAME, total)
-            part = pcm[round(begin * rate) * 2:round(finish * rate) * 2]
-            stretched = stretch(ff, work, part, rate, factor[i], threshold)
-            length = len(stretched) / 2 / rate
-            pieces.append((begin, finish, clock, length))
-            output += stretched
-            clock += length
-            if i + 1 < len(phrases):
-                # Silence is only ever shortened; the margins already kept count towards the pause.
-                gap = cores[i + 1][0] * FRAME - finish
-                silence = round(max(min(gap, phrase['pause'] - 2 * MARGIN), 0) * rate)
+        output, pieces, tail = bytearray(b'\0\0' * round(LEAD * rate)), [], 0.0
+        for i, span in enumerate(found):
+            first, last = span['first'] * FRAME, span['last'] * FRAME
+            # The margins stay inside the pause around the speech, never inside the neighbouring speech.
+            before = min(MARGIN, first if i == 0 else (first - found[i - 1]['last'] * FRAME) / 2)
+            after = min(MARGIN, total - last if i + 1 == len(found) else (found[i + 1]['first'] * FRAME - last) / 2)
+            begin, finish = first - before, min(last + after, total)
+            if i:
+                silence = round(max(phrases[found[i - 1]['phrases'][-1]]['pause'] - tail - before, 0) * rate)
                 output += b'\0\0' * silence
-                clock += silence / rate
+            stretched = stretch(ff, work, faded(pcm[round(begin * rate) * 2:round(finish * rate) * 2], rate),
+                                rate, factor[i], quiet)
+            pieces.append((begin, finish, len(output) / 2 / rate, len(stretched) / 2 / rate))
+            output += stretched
+            tail = after
+        output += b'\0\0' * round(max(TAIL - tail, 0) * rate)
 
-        def moved(moment, index):
-            begin, finish, start, length = pieces[index]
-            return start + min(max(moment - begin, 0), finish - begin) * length / max(finish - begin, 1e-6)
+    def moved(moment, index):
+        begin, finish, start, length = pieces[index]
+        return start + min(max(moment - begin, 0), finish - begin) * length / max(finish - begin, 1e-6)
 
-        def holder(moment):
-            return next((k for k, cut in enumerate(cuts[1:]) if moment <= cut * FRAME), len(pieces) - 1)
+    edges = [(a['last'] + b['first']) / 2 * FRAME for a, b in zip(found, found[1:])]
+    owner = [bisect_right(edges, (start + end) / 2) for _, start, end in words]
+    new_words = []
+    for position, (word, start, end) in enumerate(words):
+        index = owner[position]   # both ends stay in the stretch holding the middle of the word
+        a, b = moved(start, index), moved(end, index)
+        if position + 1 == len(words) or owner[position + 1] != index:
+            b = max(b, moved(found[index]['last'] * FRAME, index))   # captions must outlast the voice
+        new_words.append((word, round(a, 3), round(max(b, a + 0.01), 3)))
 
-        new_words = []
-        for word, start, end in words:
-            index = holder((start + end) / 2)   # both ends stay in the phrase holding the middle of the word
-            a, b = moved(start, index), moved(end, index)
-            new_words.append((word, round(a, 3), round(max(b, a + 0.01), 3)))
-    after = [(p['chars'], moved(p['start'], i), moved(p['end'], i)) for i, p in enumerate(phrases)]
-    _, remaining = uneven(measure(after))
-    before_rates = [u['rate'] for u in units]
-    after_rates = [u['rate'] for u in measure(after)]
-    report = {'target_cps': round(target, 2), 'seconds_before': round(total, 3), 'seconds_after': round(clock, 3),
-              'range_before': [round(min(before_rates), 2), round(max(before_rates), 2)],
-              'range_after': [round(min(after_rates), 2), round(max(after_rates), 2)],
-              'still_uneven': [''.join(phrases[i]['text'] for i in u['members']) for u in remaining],
-              'hit_stretch_limit': limited}
+    # Measure the result again from its own audio rather than trusting the arithmetic above.
+    index_of = {k: i for i, span in enumerate(found) for k in span['phrases']}
+    shifted = [dict(p, start=moved(p['start'], index_of[k]), end=moved(p['end'], index_of[k]))
+               for k, p in enumerate(phrases)]
+    result = spans(loudness(bytes(output), rate), shifted)
+    after_units = rates(result)
+    middle, remaining = uneven(after_units)
+    report = {'target_cps': round(target, 2), 'median_cps': round(middle, 2),
+              'seconds_before': round(total, 3), 'seconds_after': round(len(output) / 2 / rate, 3),
+              'range_before': [round(f(u['rate'] for u in units), 2) for f in (min, max)],
+              'range_after': [round(f(u['rate'] for u in after_units), 2) for f in (min, max)],
+              'stretches': [[''.join(result[i]['text'] for i in u['members']), round(u['rate'], 2)]
+                            for u in after_units],
+              'still_uneven': [''.join(result[i]['text'] for i in u['members']) for u in remaining],
+              'hit_stretch_limit': limited,
+              'run_on': [s['text'] for s in found if len(s['phrases']) > 1]}
     return bytes(output), rate, new_words, report
 
 
@@ -186,7 +249,7 @@ def main(argv=None):
     p.add_argument('--project', type=Path, required=True)
     p.add_argument('--voice', type=Path, required=True, help='含 voice.json 的配音目录')
     p.add_argument('--out', type=Path, required=True, help='匀速后的新配音目录')
-    p.add_argument('--target', type=float, help='目标语速（字/秒），默认取各短句中位数')
+    p.add_argument('--target', type=float, help='目标语速（字/秒），默认取各段中位数')
     p.add_argument('--ffmpeg-dir')
     args = p.parse_args(argv)
     if (args.out / 'voice.json').exists():
@@ -199,15 +262,15 @@ def main(argv=None):
     pcm, rate, new_words, report = level(FFmpeg(args.ffmpeg_dir), resolve(args.voice.resolve(), info['audio']),
                                          words, phrases_of(project, words), args.target)
     args.out.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(args.out / 'voice.wav'), 'wb') as target:
-        target.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
-        target.writeframes(pcm)
+    write_pcm(args.out / 'voice.wav', pcm, rate)
     info.update(audio='voice.wav', duration=len(pcm) / 2 / rate, words=new_words, pace=report)
     write_json(args.out / 'voice.json', info)
     print(f"语速范围 {report['range_before']} → {report['range_after']} 字/秒，目标 {report['target_cps']}；"
           f"时长 {report['seconds_before']} → {report['seconds_after']} 秒")
     if report['still_uneven']:
-        print('仍偏离超过 15%，请试听，必要时改稿或重新合成:', ' / '.join(report['still_uneven']))
+        print(f'仍偏离超过 {TOLERANCE:.0%}，请试听，必要时改稿或重新合成:', ' / '.join(report['still_uneven']))
+    if report['run_on']:
+        print('以下标点处原配音没有停顿，保持连读:', ' / '.join(report['run_on']))
 
 
 if __name__ == '__main__':

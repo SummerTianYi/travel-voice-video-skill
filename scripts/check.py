@@ -7,7 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from common import FFmpeg, is_photo, load_project, norm, read_json, shot_limits, spoken, write_json
-from pace import measure as pace_units, uneven
 
 
 def measure(ff, video):
@@ -84,10 +83,12 @@ def main(argv=None):
     if long:
         errors.append(f'字幕超长: {long}')
 
-    middle, off = uneven(pace_units([(len(norm(c['text'])), c['start'], c['speech_end']) for c in plan['captions']]))
-    if off:
-        names = ['/'.join(plan['captions'][i]['text'] for i in unit['members']) + f" {unit['rate']:.1f}" for unit in off]
-        warnings.append(f'语速不匀（中位 {middle:.1f} 字/秒，超出 ±15%）: {"、".join(names)}；用 pace.py 处理')
+    # Measured by pace.py on the narration's own audio; the mixed film has music in its pauses.
+    paced = plan.get('voice_pace') or {}
+    if not paced:
+        warnings.append('配音没有经过 pace.py 匀速处理')
+    elif paced['still_uneven']:
+        warnings.append(f"语速仍不匀: {'、'.join(paced['still_uneven'])}；试听，必要时重新合成")
 
     similarity = None
     if args.asr_model:
@@ -106,7 +107,7 @@ def main(argv=None):
               'integrated_lufs': integrated, 'peak_dbfs': peak, 'asr_similarity': similarity,
               'shots': len(plan['shots']), 'captions': len(plan['captions']),
               'video_share': plan.get('video_share'),
-              'median_chars_per_second': round(middle, 2), 'uneven_phrases': len(off),
+              'chars_per_second_range': paced.get('range_after'), 'uneven_phrases': len(paced.get('still_uneven', [])),
               'manual_review': ['全程语速是否一致', '配音语气和地名读音', '配乐与人声平衡', '字幕是否遮挡主体', '素材与口播是否相符']}
     write_json(args.out / 'qa.json', report)
     for key in ('errors', 'warnings'):

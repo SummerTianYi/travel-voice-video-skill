@@ -476,6 +476,8 @@ def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None
         else:
             fail('请用 --voice 指定配音目录')
         plan = tl.build(project, words, length)
+        record = Path(voice_dir) / 'voice.json' if voice_dir else None
+        plan['voice_pace'] = read_json(record).get('pace') if record and record.is_file() else None
         plan['warnings'] = warnings + plan['warnings']
         for shot in plan['shots']:
             shot['fps'] = plan['fps']

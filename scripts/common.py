@@ -21,7 +21,7 @@ DEFAULTS = {
               'target_lufs': -14.0, 'true_peak': -1.5},
     # Clips cut quickly; photos stay longer so their slow movement can be seen.
     'pace': {'min_shot': 1.0, 'max_shot': 2.5, 'min_photo': 2.5, 'max_photo': 3.5,
-             'min_total': 26, 'max_total': 34},
+             'min_total': 26, 'max_total': 40},
     'materials': None,
 }
 

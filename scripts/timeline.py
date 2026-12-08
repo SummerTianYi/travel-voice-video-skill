@@ -2,7 +2,7 @@
 import difflib
 import re
 
-from common import clause_spans, fail, norm, spoken
+from common import clause_spans, fail, norm, shot_limits, spoken
 
 BREAKS = '，。！？；、,!?;…'
 
@@ -186,9 +186,10 @@ def build(project, words, duration):
             if stop <= first:
                 fail(f'第 {index + 1} 段第 {number + 1} 个镜头时长为 0，请减少镜头')
             length = (stop - first) / fps
-            if length < pace['min_shot'] or length > pace['max_shot']:
+            shortest, longest = shot_limits(pace, shot['src'])
+            if length < shortest or length > longest:
                 warnings.append(f'第 {index + 1} 段第 {number + 1} 个镜头 {length:.2f} 秒，超出节奏范围 '
-                                f'{pace["min_shot"]}–{pace["max_shot"]} 秒')
+                                f'{shortest}–{longest} 秒')
             shots.append(dict(shot, segment=index, start=first / fps, end=stop / fps, frames=stop - first))
 
         # `at`, `weight` and `duration` must not push a picture away from the words it illustrates.

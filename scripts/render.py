@@ -18,20 +18,15 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 import materials
 import timeline as tl
-from common import (DEFAULTS, FFmpeg, claim_warnings, fail, load_project, merge, norm, prepare_output, read_json,
-                    resolve, spoken, write_json)
+from common import (DEFAULTS, FFmpeg, claim_warnings, display_size, fail, is_photo as is_image, load_project, merge,
+                    norm, prepare_output, read_json, resolve, spoken, write_json)
 
 RATE = 48000
-IMAGE_TYPES = materials.PHOTOS
 HDR_TRANSFERS = {'smpte2084', 'arib-std-b67'}
 PORTRAIT_BELOW = 0.9   # width / height under this pans downwards, otherwise sideways
-PAN_SPEED = 0.2        # most of a window the picture may travel per second
+PAN_SPEED = 0.1        # most of a window the picture may travel per second
 MIN_TRAVEL = 0.08      # least room to move, as a share of the window
 SOFT_ENLARGE, MAX_ENLARGE = 2.5, 4.0
-
-
-def is_image(path):
-    return Path(path).suffix.lower() in IMAGE_TYPES
 
 
 def open_photo(shot):
@@ -76,6 +71,7 @@ def check_sources(ff, shots):
         if start < 0 or start + need > length + 0.05:
             fail(f'{path.name} 长 {length:.2f} 秒，无法从 {start} 秒取 {need:.2f} 秒')
         shot['hdr'] = stream.get('color_transfer') in HDR_TRANSFERS
+        shot['size'] = display_size(stream)
 
 
 def enlargement(shot, entry, video):
@@ -90,34 +86,76 @@ def enlargement(shot, entry, video):
     return max(width / size[0], height / size[1])
 
 
+def footage_instead(project, shots, register):
+    """Photos used where unused footage shows the same thing. Returns (errors, warnings)."""
+    errors, warnings = [], []
+    pace, video = project['pace'], project['video']
+    spare = []
+    for path, entry, begin, end, tags in materials.spare_footage(register, shots):
+        clip = {'src': str(path), 'size': (entry['width'], entry['height'])}
+        if enlargement(clip, entry, video) <= MAX_ENLARGE:
+            spare.append((path, begin, end, tags))
+    for number, shot in enumerate(shots, 1):
+        entry = register.get(Path(shot['src']).resolve())
+        if not entry or not is_image(shot['src']):
+            continue
+        need = min(shot['frames'] / shot['fps'], pace['max_shot'])
+        says = norm(shot.get('says', ''))
+        # The clip must show everything the photo was chosen for, not merely something related.
+        wanted = {tag for tag in entry.get('shows', []) if says and norm(tag) in says}
+        for path, begin, end, tags in spare:
+            if end - begin + 0.05 < need:
+                continue
+            if wanted and wanted <= set(tags):
+                errors.append(f"镜头 {number}“{shot['says']}”有视频可用（{path.name} {begin:.1f}–{end:.1f} 秒），不要用图片")
+                break
+            if not says:
+                warnings.append(f"镜头 {number} 用了图片，还有没用上的视频（{path.name} {begin:.1f}–{end:.1f} 秒）")
+                break
+    return errors, warnings
+
+
+def video_share(shots):
+    total = sum(s['frames'] for s in shots)
+    return round(sum(s['frames'] for s in shots if not is_image(s['src'])) / total, 2) if total else 0.0
+
+
 def check_materials(project, shots):
     """Stop before rendering if the narration and pictures do not match. Returns warnings."""
     if not project['materials']:
         fail('project.json 缺少 materials（先用 materials.py 登记素材）')
     register = materials.load(project['materials'])
     errors = materials.verify(project, shots, register)
-    warnings, used = [], set()
+    warnings, used = [], {}
     for number, shot in enumerate(shots, 1):
         entry = register.get(Path(shot['src']).resolve())
         if not entry:
             continue
         times = enlargement(shot, entry, project['video'])
         if times > MAX_ENLARGE:
-            errors.append(f"{Path(shot['src']).name} 要放大 {times:.1f} 倍才能铺满，太模糊，换一张")
+            errors.append(f"{Path(shot['src']).name} 要放大 {times:.1f} 倍才能铺满，太模糊，换一个")
         elif times > SOFT_ENLARGE:
             warnings.append(f"镜头 {number} 放大 {times:.1f} 倍，画面偏软")
-        key = (shot['src'], shot.get('in', 0.0))
-        if key in used:
-            warnings.append(f"镜头 {number} 重复使用了 {Path(shot['src']).name}")
-        used.add(key)
+        begin = shot.get('in', 0.0)
+        end = begin + shot['frames'] / shot['fps']
+        earlier = used.setdefault(shot['src'], [])
+        if earlier and (is_image(shot['src']) or any(min(end, b) - max(begin, a) > 0.3 for a, b in earlier)):
+            warnings.append(f"镜头 {number} 重复使用了 {Path(shot['src']).name} 的画面")
+        earlier.append((begin, end))
+    if not errors:
+        replace, remind = footage_instead(project, shots, register)
+        errors, warnings = replace, warnings + remind
     if errors:
-        fail('文案和画面对不上：\n  ' + '\n  '.join(dict.fromkeys(errors)))
+        fail('画面需要调整：\n  ' + '\n  '.join(dict.fromkeys(errors)))
     return warnings
 
 
 def fit_mode(shot):
-    # Photos need a window narrower or shorter than themselves to have room to travel.
-    mode = shot.get('fit', 'blur' if is_image(shot.get('src', '')) else 'cover')
+    # Photos need a window to travel in. A sideways clip filling a tall screen would lose most of its
+    # width and turn soft, so it gets the window too; upright clips fill the screen.
+    width, height = shot.get('size', (0, 1))
+    windowed = is_image(shot.get('src', '')) or width / height >= PORTRAIT_BELOW
+    mode = shot.get('fit', 'blur' if windowed else 'cover')
     if mode not in ('cover', 'blur'):
         fail(f'fit 只能是 cover/blur: {mode}')
     return mode
@@ -444,6 +482,7 @@ def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None
         check_sources(ff, plan['shots'])
         if matched:
             plan['warnings'] += check_materials(project, plan['shots'])
+        plan['video_share'] = video_share(plan['shots'])
         write_json(out / 'timeline.json', plan)
         (out / 'captions.srt').write_text(tl.srt(plan['captions']), encoding='utf-8')
         if preview:
@@ -490,7 +529,8 @@ def legacy_project(args):
     # Old captions may be whole sentences, so split them like project mode does.
     return merge(DEFAULTS, {'video': {'width': args.width, 'height': args.height},
                             'caption': {'font_file': str(args.font.resolve())},
-                            'pace': {'min_shot': 0.3, 'max_shot': 60, 'min_total': 0, 'max_total': 3600},
+                            'pace': {'min_shot': 0.3, 'max_shot': 60, 'min_photo': 0.3, 'max_photo': 60,
+                                     'min_total': 0, 'max_total': 3600},
                             'segments': segments})
 
 
@@ -536,6 +576,7 @@ def main(argv=None):
     for warning in plan['warnings']:
         print(f'提醒: {warning}', file=sys.stderr)
     print(json.dumps({'output': str(video), 'seconds': round(plan['duration'], 3), 'shots': len(plan['shots']),
+                      'video_share': plan['video_share'],
                       'captions': len(plan['captions']), 'warnings': len(plan['warnings'])}, ensure_ascii=False))
 
 

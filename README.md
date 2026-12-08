@@ -6,8 +6,9 @@
 
 - 配音：豆包语音合成 3.0、本地 GPT-SoVITS 或真人录音
 - 全程匀速：配音后逐短句调整语速，质检时提醒仍偏快或偏慢的句子
-- 句句有图：先登记每张素材拍了什么，文案对不上画面或用了不能用的素材时拒绝出片
-- 画面：照片匀速平移（横图从左往右，竖图从上往下，不缩放），按讲述内容切镜头
+- 视频为主：同一内容有可用视频时不允许用图片，质检报告给出视频画面占比
+- 句句有图：先登记每个素材拍了什么，文案对不上画面或用了不能用的素材时拒绝出片
+- 画面：视频快切，图片匀速慢移（横图从左往右，竖图从上往下，不缩放），横屏素材保留中间清晰窗口
 - 质检：全片和镜头时长、响度、黑场、字幕长度、语速，可选本地转写回听
 
 ## 流程
@@ -15,7 +16,7 @@
 需要 Python（依赖见 `requirements.txt`）和带 libass 的 FFmpeg。以豆包配音为例，`P` 是项目目录：
 
 ```sh
-python scripts/materials.py --dir P/media --out P/materials.json   # 然后逐张查看并填写
+python scripts/materials.py --dir P/media --out P/materials.json   # 然后逐个查看并填写
 python scripts/render.py --project P/project.json --out P/preview --preview
 python scripts/speak.py  --project P/project.json --out P/voice_v1 --env-file P/.env --confirm-send
 python scripts/pace.py   --project P/project.json --voice P/voice_v1 --out P/voice_v1_paced

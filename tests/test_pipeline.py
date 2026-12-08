@@ -267,6 +267,72 @@ class MatchTests(unittest.TestCase):
             self.assertEqual(register[(temp / 'assets' / 'a.jpg').resolve()]['shows'], ['沙滩'])
 
 
+class VideoFirstTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.gettempdir()) / 'first'
+        self.photo = (self.root / 'terrace.jpg').resolve()
+        self.clip = (self.root / 'room.mp4').resolve()
+        self.register = {
+            self.photo: {'usable': True, 'shows': ['露台'], 'width': 1600, 'height': 1200},
+            self.clip: {'usable': True, 'width': 1280, 'height': 720, 'seconds': 30,
+                        'parts': [{'from': 0, 'to': 10, 'shows': ['客房']}, {'from': 10, 'to': 20, 'shows': ['露台']}]},
+        }
+
+    def check(self, shots):
+        import render
+        return render.footage_instead(project([{'text': '看露台'}]), shots, self.register)
+
+    def shot(self, path, says=None, begin=0.0, seconds=2.0):
+        shot = {'src': str(path), 'frames': round(seconds * 30), 'fps': 30, 'segment': 0, 'in': begin}
+        if says:
+            shot['says'] = says
+        return shot
+
+    def test_photo_is_refused_when_footage_shows_the_same_thing(self):
+        errors, _ = self.check([self.shot(self.photo, '露台', seconds=3)])
+        self.assertIn('room.mp4 10.0–20.0', errors[0])
+
+    def test_photo_is_allowed_once_the_footage_is_used_up(self):
+        taken = self.shot(self.clip, '露台', begin=10.0, seconds=9.0)
+        self.assertEqual(self.check([taken, self.shot(self.photo, '露台', seconds=3)]), ([], []))
+
+    def test_related_footage_does_not_replace_a_specific_photo(self):
+        self.register[self.photo]['shows'] = ['露台', '日落']
+        self.assertEqual(self.check([self.shot(self.photo, '露台看日落')]), ([], []))
+
+    def test_general_photo_only_gets_a_reminder(self):
+        errors, warnings = self.check([self.shot(self.photo)])
+        self.assertEqual((errors, len(warnings)), ([], 1))
+
+    def test_long_clip_must_be_registered_in_parts(self):
+        del self.register[self.clip]['parts']
+        self.register[self.clip]['shows'] = ['客房']
+        data = project([{'text': '看客房'}])
+        self.assertIn('分段登记', materials.verify(data, [self.shot(self.clip, '客房')], self.register)[0])
+
+    def test_sideways_clip_gets_a_window_and_upright_clip_fills(self):
+        import render
+        self.assertEqual(render.fit_mode({'src': 'a.mp4', 'size': (1280, 720)}), 'blur')
+        self.assertEqual(render.fit_mode({'src': 'a.mp4', 'size': (1080, 1920)}), 'cover')
+        self.assertEqual(common.display_size({'width': 1920, 'height': 1080,
+                                              'side_data_list': [{'rotation': -90}]}), (1080, 1920))
+
+    def test_share_counts_screen_time(self):
+        import render
+        self.assertEqual(render.video_share([self.shot(self.clip, seconds=3), self.shot(self.photo, seconds=1)]), 0.75)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_scan_makes_a_timed_sheet_for_each_clip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            (temp / 'assets').mkdir()
+            common.FFmpeg().run('-f', 'lavfi', '-i', 'testsrc=s=320x180:r=10:d=3', '-pix_fmt', 'yuv420p',
+                                temp / 'assets' / 'a.mp4')
+            items, sheets = materials.scan(temp / 'assets', temp / 'materials.json')
+            self.assertEqual((items[0]['width'], items[0]['seconds']), (320, 3.0))
+            self.assertIn('materials_clip1.jpg', [s.name for s in sheets])
+
+
 class LengthTests(unittest.TestCase):
     def test_shot_starts_when_its_words_are_spoken(self):
         text = '深圳湾畔看天际线再到中英街走一走'
@@ -293,7 +359,10 @@ class LengthTests(unittest.TestCase):
         good = {'shots': [{'start': 0, 'end': 2.5}]}
         self.assertEqual(check.pace_errors(pace, good, 30), [])
         self.assertEqual(len(check.pace_errors(pace, good, 42)), 1)
-        self.assertEqual(len(check.pace_errors(pace, {'shots': [{'start': 0, 'end': 1.0}]}, 20)), 2)
+        self.assertEqual(len(check.pace_errors(pace, {'shots': [{'start': 0, 'end': 0.5}]}, 20)), 2)
+        brief = {'shots': [{'src': 'a.jpg', 'start': 0, 'end': 1.5}]}
+        self.assertEqual(len(check.pace_errors(pace, brief, 30)), 1)  # fine for a clip, not for a photo
+        self.assertEqual(check.pace_errors(pace, {'shots': [{'src': 'a.mp4', 'start': 0, 'end': 1.1}]}, 30), [])
 
     def test_placeholder_notice_is_flagged(self):
         data = project([{'text': '看海'}], watermark={'lines': ['许可证号：待补']})

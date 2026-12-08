@@ -11,45 +11,63 @@
   "caption": {"font_file": "C:/Windows/Fonts/msyhbd.ttc", "size": 68, "center_y": 0.68, "max_chars": 13},
   "watermark": {"lines": ["示例旅行社有限公司", "许可证号：以旅行社提供为准"], "size": 36, "center_y": 0.18},
   "audio": {"music": "music/licensed.mp3", "music_below_voice_db": 18, "target_lufs": -14},
-  "pace": {"min_shot": 2.0, "max_shot": 4.5, "min_total": 26, "max_total": 34},
+  "pace": {
+    "min_shot": 1.0,
+    "max_shot": 2.5,
+    "min_photo": 2.5,
+    "max_photo": 3.5,
+    "min_total": 26,
+    "max_total": 34
+  },
   "segments": [
     {
       "text": "想去看看大海吹吹海风，这条海岛线路可以了解一下。",
       "general": true,
-      "shots": [{"src": "media/family.mp4", "in": 2.0}, {"src": "media/coast.jpg"}]
+      "shots": [
+        {"src": "media/family.mp4", "in": 1.0},
+        {"src": "media/coast.mp4", "in": 0.0},
+        {"src": "media/family.mp4", "in": 4.0},
+        {"src": "media/coast.mp4", "in": 3.0}
+      ]
     },
     {
       "text": "清晨沿着海边栈道慢慢走，下午到沙滩椰林里歇歇脚。",
       "shots": [
+        {"src": "media/boardwalk.mp4", "in": 0.5, "says": "海边栈道"},
         {"src": "media/boardwalk.mp4", "in": 4.0, "says": "海边栈道"},
-        {"src": "media/beach.jpg", "says": "沙滩椰林"}
+        {"src": "media/beach.mp4", "in": 0.5, "says": "沙滩椰林"},
+        {"src": "media/beach.mp4", "in": 4.0, "says": "沙滩椰林"}
       ]
     },
     {
-      "text": "傍晚逛逛老街的骑楼商铺，晚上尝一桌现做的海鲜。",
+      "text": "傍晚去逛一逛老街的骑楼商铺，晚上尝一桌现做的海鲜。",
       "shots": [
         {"src": "media/street.jpg", "says": "老街的骑楼", "focus": [0.6, 0.5]},
-        {"src": "media/seafood.jpg", "says": "海鲜"}
+        {"src": "media/seafood.mp4", "in": 0.5, "says": "海鲜"},
+        {"src": "media/seafood.mp4", "in": 4.0, "says": "海鲜"}
       ]
     },
     {
-      "text": "第二天坐船出海看看日落，回程到渔港看渔船靠岸。",
+      "text": "坐船出海看看天边的日落，回程到渔港边看看渔船靠岸。",
       "shots": [
-        {"src": "media/sunset.mp4", "in": 1.0, "says": "出海看看日落"},
+        {"src": "media/sunset.mp4", "in": 0.5, "says": "出海看看天边的日落"},
+        {"src": "media/sunset.mp4", "in": 4.0, "says": "出海看看天边的日落"},
         {"src": "media/harbor.jpg", "says": "渔港"}
       ]
     },
     {
       "text": "住的是看得到海的客房，楼下还有露天泳池可以游。",
       "shots": [
-        {"src": "media/room.jpg", "says": "客房"},
-        {"src": "media/pool.jpg", "says": "泳池"}
+        {"src": "media/hotel.mp4", "in": 3.0, "says": "客房"},
+        {"src": "media/hotel.mp4", "in": 8.0, "says": "客房"},
+        {"src": "media/hotel.mp4", "in": 16.0, "says": "泳池"},
+        {"src": "media/hotel.mp4", "in": 22.0, "says": "泳池"}
       ]
     },
     {
       "text": "完整行程和另付费用，欢迎来咨询了解。",
       "general": true,
-      "shots": [{"src": "media/dusk.jpg"}]
+      "shots": [{"src": "media/dusk.mp4", "in": 0.0}, {"src": "media/dusk.mp4", "in": 3.0}]
     }
   ]
 }

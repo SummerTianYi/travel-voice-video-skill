@@ -19,7 +19,9 @@ DEFAULTS = {
     'watermark': {'lines': [], 'font_file': None, 'size': 36, 'center_y': 0.18},
     'audio': {'music': None, 'music_start': 0.0, 'music_below_voice_db': 18, 'duck': True,
               'target_lufs': -14.0, 'true_peak': -1.5},
-    'pace': {'min_shot': 2.0, 'max_shot': 4.5, 'min_total': 26, 'max_total': 34},
+    # Clips cut quickly; photos stay longer so their slow movement can be seen.
+    'pace': {'min_shot': 1.0, 'max_shot': 2.5, 'min_photo': 2.5, 'max_photo': 3.5,
+             'min_total': 26, 'max_total': 34},
     'materials': None,
 }
 
@@ -27,6 +29,7 @@ CLAIM_WORDS = ('最好', '最佳', '最低价', '第一', '唯一', '顶级', '�
 PROMISE_WORDS = ('强制购物', '隐形消费', '划算', '保证', '全包', '纯玩', '星级')
 UNFILLED = ('待补', '待填', '示例', '以旅行社提供为准')
 CLAUSE_BREAKS = r'[，。！？；、,.!?;…：:]'
+PHOTO_TYPES = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif'}  # gif is a clip
 
 
 def fail(message):
@@ -96,6 +99,23 @@ def clause_spans(text):
             spans.append((offset, offset + size, clause.strip()))
             offset += size
     return spans
+
+
+def is_photo(path):
+    return Path(path).suffix.lower() in PHOTO_TYPES
+
+
+def shot_limits(pace, source):
+    """(shortest, longest) seconds for a shot of this kind."""
+    return (pace['min_photo'], pace['max_photo']) if is_photo(source) else (pace['min_shot'], pace['max_shot'])
+
+
+def display_size(stream):
+    """(width, height) as shown: phone clips are often stored sideways with a rotation flag."""
+    turned = next((d['rotation'] for d in stream.get('side_data_list', []) if 'rotation' in d),
+                  stream.get('tags', {}).get('rotate', 0))
+    width, height = stream['width'], stream['height']
+    return (height, width) if int(float(turned)) % 180 else (width, height)
 
 
 def spoken(segment):

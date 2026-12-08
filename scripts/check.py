@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from common import FFmpeg, load_project, norm, read_json, spoken, write_json
+from common import FFmpeg, is_photo, load_project, norm, read_json, shot_limits, spoken, write_json
 from pace import measure as pace_units, uneven
 
 
@@ -28,10 +28,14 @@ def pace_errors(pace, plan, duration):
     errors = []
     if not pace['min_total'] <= duration <= pace['max_total']:
         errors.append(f"全片 {duration:.1f} 秒，应在 {pace['min_total']}–{pace['max_total']} 秒")
-    short = [f"#{number} {shot['end'] - shot['start']:.2f}s" for number, shot in enumerate(plan['shots'], 1)
-             if shot['end'] - shot['start'] < pace['min_shot'] - 0.2]
+    short = []
+    for number, shot in enumerate(plan['shots'], 1):
+        source = shot.get('src', '')
+        shortest = shot_limits(pace, source)[0]
+        if shot['end'] - shot['start'] < shortest - (0.4 if is_photo(source) else 0.2):
+            short.append(f"#{number} {shot['end'] - shot['start']:.2f}s（至少 {shortest}）")
     if short:
-        errors.append(f"镜头太短看不清（至少 {pace['min_shot']} 秒）: {'、'.join(short)}")
+        errors.append(f"镜头太短看不清: {'、'.join(short)}")
     return errors
 
 
@@ -101,6 +105,7 @@ def main(argv=None):
     report = {'passed': not errors, 'errors': errors, 'warnings': warnings, 'seconds': duration,
               'integrated_lufs': integrated, 'peak_dbfs': peak, 'asr_similarity': similarity,
               'shots': len(plan['shots']), 'captions': len(plan['captions']),
+              'video_share': plan.get('video_share'),
               'median_chars_per_second': round(middle, 2), 'uneven_phrases': len(off),
               'manual_review': ['全程语速是否一致', '配音语气和地名读音', '配乐与人声平衡', '字幕是否遮挡主体', '素材与口播是否相符']}
     write_json(args.out / 'qa.json', report)

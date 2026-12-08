@@ -13,11 +13,12 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from common import FFmpeg, clause_spans, fail, norm, read_json, write_json
+from common import PHOTO_TYPES as PHOTOS
+from common import FFmpeg, clause_spans, display_size, fail, is_photo, norm, read_json, write_json
 
-PHOTOS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif'}
 CLIPS = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.gif'}
 SHEET_COLUMNS, SHEET_ROWS, CELL, LABEL = 4, 4, 420, 34
+LONG_CLIP = 8.0  # longer clips usually show several things and must be registered part by part
 
 
 def files_in(folder):
@@ -46,7 +47,8 @@ def describe(path, ff):
             if frame.is_file():
                 with Image.open(frame) as source:
                     frames.append(source.convert('RGB'))
-    return {'width': stream['width'], 'height': stream['height'], 'seconds': round(seconds, 2)}, frames
+    width, height = display_size(stream)
+    return {'width': width, 'height': height, 'seconds': round(seconds, 2)}, frames
 
 
 def contact_sheets(cells, out, font_path=None):
@@ -70,6 +72,28 @@ def contact_sheets(cells, out, font_path=None):
     return made
 
 
+def timeline_sheet(path, seconds, target, ff, font_path=None):
+    """Frames of one clip with their times, to decide which stretch shows what."""
+    font = ImageFont.truetype(str(font_path), 20) if font_path else ImageFont.load_default(20)
+    step = max(1.0, seconds / 40)
+    with TemporaryDirectory() as temp:
+        ff.run('-i', path, '-vf', f'fps=1/{step},scale=320:320:force_original_aspect_ratio=decrease',
+               Path(temp) / '%03d.png')
+        frames = [Image.open(p).convert('RGB') for p in sorted(Path(temp).glob('*.png'))]
+        if not frames:
+            return None
+        width, height = frames[0].size
+        sheet = Image.new('RGB', (5 * width, math.ceil(len(frames) / 5) * height), (24, 24, 24))
+        draw = ImageDraw.Draw(sheet)
+        for number, frame in enumerate(frames):
+            x, y = number % 5 * width, number // 5 * height
+            sheet.paste(frame, (x, y))
+            draw.rectangle((x, y, x + 70, y + 26), fill=(0, 0, 0))
+            draw.text((x + 4, y + 2), f'{number * step:.1f}s', font=font, fill=(255, 220, 90))
+        sheet.save(target, quality=90)
+    return target
+
+
 def scan(folder, out, ffmpeg_dir=None, font_path=None):
     """Write or refresh the register; earlier judgements are kept."""
     folder, out = Path(folder).resolve(), Path(out).resolve()
@@ -86,7 +110,7 @@ def scan(folder, out, ffmpeg_dir=None, font_path=None):
             tool.append(FFmpeg(ffmpeg_dir))
         return tool[0]
 
-    items, cells = [], []
+    items, cells, timelines = [], [], []
     out.parent.mkdir(parents=True, exist_ok=True)
     for path in files_in(folder):
         if path.parent == out.parent and path.name.startswith(out.stem + '_'):
@@ -100,6 +124,10 @@ def scan(folder, out, ffmpeg_dir=None, font_path=None):
             item['parts'] = previous['parts']
         items.append(item)
         cells.append((f"{len(items)}  {facts['width']}x{facts['height']}  {path.name}"[:34], images))
+        if 'seconds' in facts:
+            target = out.with_name(f'{out.stem}_clip{len(items)}.jpg')
+            if timeline_sheet(path, facts['seconds'], target, ff(), font_path):
+                timelines.append(target)
     if not items:
         fail(f'目录里没有图片或视频: {folder}')
     try:
@@ -107,7 +135,7 @@ def scan(folder, out, ffmpeg_dir=None, font_path=None):
     except ValueError:
         relative = folder.as_posix()
     write_json(out, {'folder': relative or '.', 'items': items})
-    return items, contact_sheets(cells, out, font_path)
+    return items, contact_sheets(cells, out, font_path) + timelines
 
 
 def load(path):
@@ -124,6 +152,8 @@ def shown_in(entry, shot):
     """Tags visible during this shot; clips may be registered part by part."""
     parts = entry.get('parts')
     if not parts:
+        if entry.get('seconds', 0) > LONG_CLIP:
+            return [], f'超过 {LONG_CLIP:.0f} 秒，要看时间轴总览后用 parts 分段登记'
         return entry.get('shows', []), None
     begin = shot.get('in', 0.0)
     end = begin + shot['frames'] / shot['fps'] if 'frames' in shot else begin
@@ -131,6 +161,29 @@ def shown_in(entry, shot):
         if part['from'] - 0.05 <= begin and end <= part['to'] + 0.05:
             return part.get('shows', []), None
     return [], f'取用的 {begin:.1f}–{end:.1f} 秒不在任何一个已登记的片段内'
+
+
+def spare_footage(register, shots):
+    """Registered stretches of usable clips that no shot has taken: (path, entry, begin, end, tags)."""
+    spare = []
+    for path, entry in register.items():
+        if entry.get('usable') is not True or is_photo(path):
+            continue
+        parts = entry.get('parts')
+        if not parts:
+            if not 0 < entry.get('seconds', 0) <= LONG_CLIP:
+                continue
+            parts = [{'from': 0, 'to': entry['seconds'], 'shows': entry.get('shows', [])}]
+        taken = sorted((s.get('in', 0.0), s.get('in', 0.0) + s['frames'] / s['fps'])
+                       for s in shots if Path(s['src']).resolve() == path)
+        for part in parts:
+            clock = part['from']
+            for begin, end in taken + [(part['to'], part['to'])]:
+                gap = min(begin, part['to']) - clock
+                if gap > 0:
+                    spare.append((path, entry, clock, clock + gap, part.get('shows', [])))
+                clock = max(clock, end)
+    return spare
 
 
 def verify(project, shots, register):

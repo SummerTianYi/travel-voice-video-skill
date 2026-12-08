@@ -2,7 +2,7 @@
 import difflib
 import re
 
-from common import fail, norm, spoken
+from common import clause_spans, fail, norm, spoken
 
 BREAKS = '，。！？；、,!?;…'
 
@@ -87,7 +87,7 @@ def split_captions(segment, limit):
     return cleaned
 
 
-def estimate_words(project, cps=5.5, gap=0.15):
+def estimate_words(project, cps=4.5, gap=0.15):
     """Rough timing used only to preview a storyboard before any voice exists."""
     words, clock = [], 0.0
     for segment in project['segments']:
@@ -140,14 +140,27 @@ def build(project, words, duration):
         if not listed:
             fail(f'第 {index + 1} 段没有分配镜头')
         anchors = {0: window[0]}
-        search_from = 0
+        search_from, illustrated = 0, 0
+        clauses = [start for start, _, _ in clause_spans(segment['text'])]
         for number, shot in enumerate(listed):
-            if 'at' in shot and number:
-                position = shown.find(norm(shot['at']), search_from)
+            # A shot starts with the clause that names it (or at the word itself when the clause already
+            # has a picture); `at` overrides, and shots with the same words share the time.
+            anchor = shot.get('at')
+            if not anchor and number and shot.get('says') != listed[number - 1].get('says'):
+                anchor = shot.get('says')
+            if anchor and number:
+                position = shown.find(norm(anchor), search_from)
                 if position < 0:
-                    fail(f'第 {index + 1} 段找不到镜头锚点“{shot["at"]}”')
+                    fail(f'第 {index + 1} 段找不到镜头锚点“{anchor}”（镜头顺序要和文案顺序一致）')
                 search_from = position + 1
-                anchors[number] = times[min(at_char(position), offset + size - 1)][0]
+                cut = position
+                if not shot.get('at'):
+                    start = max(c for c in clauses if c <= position)
+                    cut = start if start > illustrated else position
+                illustrated = position
+                anchors[number] = times[min(at_char(cut), offset + size - 1)][0]
+            elif not number and shot.get('says'):
+                illustrated = max(shown.find(norm(shot['says'])), 0)
         keys = sorted(anchors) + [len(listed)]
         edges = [window[0]]
         for first, stop in zip(keys, keys[1:]):
@@ -177,6 +190,24 @@ def build(project, words, duration):
                 warnings.append(f'第 {index + 1} 段第 {number + 1} 个镜头 {length:.2f} 秒，超出节奏范围 '
                                 f'{pace["min_shot"]}–{pace["max_shot"]} 秒')
             shots.append(dict(shot, segment=index, start=first / fps, end=stop / fps, frames=stop - first))
+
+        # `at`, `weight` and `duration` must not push a picture away from the words it illustrates.
+        mine, number = shots[-len(listed):], 0
+        while number < len(mine):
+            says, stop = mine[number].get('says'), number + 1
+            while stop < len(mine) and mine[stop].get('says') == says:
+                stop += 1
+            key = norm(says or '')
+            places = [m.start() for m in re.finditer(f'(?={re.escape(key)})', shown)] if key else []
+            if places and not any(
+                    times[min(at_char(p), offset + size - 1)][0] < mine[stop - 1]['end']
+                    and times[max(min(at_char(p + len(key)), offset + size) - 1, offset)][1] > mine[number]['start']
+                    for p in places):
+                fail(f'第 {index + 1} 段“{says}”读到时画面已经切走，请去掉 at/weight/duration 或调整镜头顺序')
+            number = stop
+
+    if not pace['min_total'] <= total <= pace['max_total']:
+        warnings.append(f'全片 {total:.1f} 秒，目标 {pace["min_total"]}–{pace["max_total"]} 秒，请增删文案')
 
     if captions and captions[0]['start'] < 0.25:
         captions[0]['start'] = 0.0

@@ -23,6 +23,18 @@ def black_spans(ff, video):
     return re.findall(r'black_start:([\d.]+) black_end:([\d.]+)', log)
 
 
+def pace_errors(pace, plan, duration):
+    """A finished video must be about the target length with shots long enough to see."""
+    errors = []
+    if not pace['min_total'] <= duration <= pace['max_total']:
+        errors.append(f"全片 {duration:.1f} 秒，应在 {pace['min_total']}–{pace['max_total']} 秒")
+    short = [f"#{number} {shot['end'] - shot['start']:.2f}s" for number, shot in enumerate(plan['shots'], 1)
+             if shot['end'] - shot['start'] < pace['min_shot'] - 0.2]
+    if short:
+        errors.append(f"镜头太短看不清（至少 {pace['min_shot']} 秒）: {'、'.join(short)}")
+    return errors
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--project', type=Path, required=True)
@@ -51,6 +63,7 @@ def main(argv=None):
     duration = float(info['format']['duration'])
     if abs(duration - plan['duration']) > 0.15:
         errors.append(f"时长 {duration:.2f} 秒与时间轴 {plan['duration']:.2f} 秒不符")
+    errors += pace_errors(project['pace'], plan, duration)
     ff.run('-xerror', '-i', video, '-f', 'null', '-')  # raises if the file cannot be fully decoded
 
     integrated, peak = measure(ff, video)

@@ -5,9 +5,13 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 
 # 旅行社宣传短视频
 
-顺序固定为 **核对素材和行程 → 确定文案 → 合成配音 → 按配音排字幕和镜头 → 混音导出 → 验收**。文案决定讲什么，配音决定每句话从哪里开始和结束，画面随讲述推进。
+顺序固定为 **逐张看素材 → 按能用的画面写文案 → 合成配音 → 按配音排字幕和镜头 → 混音导出 → 验收**。有什么画面讲什么内容，配音决定每句话从哪里开始和结束。
 
-默认 **9:16、1080×1920、30fps**，其他画幅按用户要求。沿用已确认的稿件；不捏造价格、团期、行程、地点或服务承诺。
+默认 **9:16、1080×1920、30fps、约 30 秒**，其他按用户要求。目标是一次出成品，客户不用再改：
+
+- **句句有图。** 没有合格画面的地点、美食、卖点不写进文案；不出“待补”占位图，不用无关或别处画面顶替。
+- **图片只平移，不缩放。** 横图从左往右，竖图从上往下，匀速。
+- **不捏造**价格、团期、行程、地点或服务承诺。沿用用户已确认的稿件；稿件里有内容缺画面时先说明，不自行留空。
 
 按需阅读：
 
@@ -17,17 +21,22 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 
 ## 流程
 
-1. **核对输入。** 检查行程资料、素材时长与画幅、使用授权、肖像和配乐版权。缺会改变内容的信息时再问。
-2. **建项目目录。** 参照 [project.example.json](examples/project.example.json) 写 `project.json`：每段一句旁白，挂一个或多个镜头。素材放项目目录，不放进本仓库。
-3. **先看预览。** `--preview` 用估算时间出分镜缩略图，让用户在付费合成前确认画面。
-4. **配音。** 三选一，见下。首次把文案发给外部配音服务前，向用户说明服务和费用并确认。配音完成后**一律先做匀速处理**，渲染用匀速后的目录：全片语速保持一致，开头不能慢条斯理、进入介绍后突然变快。
-5. **渲染与质检。** 运行 `render.py` 和 `check.py`，再完整看听一遍。
-6. **交付。** 成片、SRT、旁白 WAV、分镜缩略图、`qa.json`，说明配音服务、费用依据、素材限制和未验证项。
+1. **取素材和行程。** 客户给的是海报或二维码时，打开二维码指向的页面，下载页面里的图片和视频原文件，并读完整行程页。海报和行程页的价格、必须另付的费用、包含项目有出入时，以完整的行程页为准并告诉用户。素材放项目目录，不放进本仓库。
+2. **逐张看素材并登记。** 运行 `materials.py` 生成 `materials.json` 和缩略图总览，然后**打开每一张图看**（文件名和页面小标题经常对不上，缩略图看不清水印），填写：
+   - `usable`：带图库、媒体、点评或个人水印的、带大字的海报、截图、拼图、糊到看不清的填 `false`，写明 `reason`。裁掉水印也不能用。
+   - `shows`：画面里**实际看得到**的东西，如 `["广州塔", "夜景"]`。认不出是哪里就只写看得到的内容（“古城楼”），不猜地名。
+   - 视频前后拍的不是同一内容时，用 `parts: [{"from": 0, "to": 5, "shows": ["泳池"]}]` 分段登记。
+3. **按可用画面写文案和分镜。** 参照 [project.example.json](examples/project.example.json)。每个镜头用 `says` 写明它配的是哪几个字，`says` 里要包含该素材 `shows` 中的词。开场和结尾两段可标 `general`（概括、咨询、费用提示），里面不点具体地名和项目。
+4. **先看预览。** `--preview` 会拦下对不上的句子和不能用的素材，并出分镜缩略图。逐格看缩略图确认画面就是字幕说的东西，改到没有节奏提醒再付费合成。
+5. **配音。** 三选一，见下。首次把文案发给外部配音服务前，向用户说明服务和费用并确认。配音完成后**一律先做匀速处理**，渲染用匀速后的目录：全片语速保持一致，开头不能慢条斯理、进入介绍后突然变快。
+6. **渲染与质检。** 运行 `render.py` 和 `check.py`，质检未通过就改文案或镜头后重做，再完整看听一遍。
+7. **交付。** 成片、SRT、旁白 WAV、分镜缩略图、`qa.json`，说明配音服务、费用依据、素材限制和未验证项。
 
 ## 命令
 
 依赖见 `requirements.txt`，另需带 libass 的 FFmpeg/ffprobe（在 PATH，或设 `FFMPEG_DIR` / `--ffmpeg-dir`）。脚本不安装依赖、不下载模型。
 
+    python scripts/materials.py --dir P/media --out P/materials.json --font FONT
     python scripts/render.py --project P/project.json --out P/preview --preview
 
     # A. 豆包语音合成 3.0：不带 --confirm-send 只显示将发送的内容和计费字符
@@ -52,16 +61,18 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 
 | 位置 | 字段 |
 |---|---|
+| `materials` | `materials.json` 的路径（必填） |
 | `video` | `width` `height` `fps` `tail`（末尾留白秒数） |
 | `voice` | `voice_id` `speed` `silence_duration` `instructions` `pronunciations` `uniform_pace`（默认开，在语气指令里要求匀速）（仅豆包） |
 | `caption` | `font_file`（必填）`size` `center_y` `max_chars`；字号按 1080 宽计 |
 | `watermark` | `lines`（旅行社全称、许可证号等，按客户资料原样填写）`size` `center_y` `font_file` |
 | `audio` | `music` `music_start` `music_below_voice_db` `duck` `target_lufs` `true_peak` |
-| `pace` | `min_shot` `max_shot`（超出只提醒） |
-| `segments[]` | `text` 字幕原文；`speak` 仅在需要改读法时填；`captions` 手动断句；`shots[]` |
-| `shots[]` | `src`；视频 `in` 入点；`focus` [x,y] 裁切焦点；`at` 讲到该词时切入；`duration` 或 `weight`；照片 `zoom` in/out/none、`crop`；`fit` cover（默认铺满）/blur（清晰主体加模糊衬底，配 `box_ratio` `box_y`）；`note` |
+| `pace` | `min_shot` `max_shot` `min_total` `max_total`；全片超出范围或镜头比 `min_shot` 短 0.2 秒以上，质检不通过 |
+| `segments[]` | `text` 字幕原文；`general` 仅限开场和结尾；`speak` 仅在需要改读法时填；`captions` 手动断句；`shots[]` |
+| `shots[]` | `src`；`says` 对应的文字；视频 `in` 入点；`focus` [x,y] 裁切或平移的中心；`at` `duration` `weight` 手动调时间；照片 `motion` pan（默认）/still、`crop`；`fit` 照片默认 blur（清晰窗口加模糊衬底，配 `box_ratio` `box_y`），视频默认 cover（铺满）；`note` |
 
-- 没写 `at`/`duration` 的镜头平分该段时间。点名景点时，每个地点一个镜头并写 `at`。
+- 镜头从点到它的那个短句开头切入，顺序要和文案一致；`says` 相同的镜头平分时间。
+- 照片窗口：横图 3:4，竖图 1:1。放大超过 2.5 倍提醒，超过 4 倍拒绝。
 - 地名读音优先用 `voice.pronunciations`。`speak` 尽量与 `text` 等长，否则时间按比例映射。
 - 逐段 WAV（方式 B）段内字幕时间按字数估算，需试看同步。
 

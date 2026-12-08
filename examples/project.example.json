@@ -7,29 +7,49 @@
     "instructions": ["用亲切、放松的旅行博主口吻，像对朋友分享旅行见闻，随语义调整重音和停顿。"],
     "pronunciations": ["那琴/(na4)(qin2)"]
   },
+  "materials": "materials.json",
   "caption": {"font_file": "C:/Windows/Fonts/msyhbd.ttc", "size": 68, "center_y": 0.68, "max_chars": 13},
   "watermark": {"lines": ["示例旅行社有限公司", "许可证号：以旅行社提供为准"], "size": 36, "center_y": 0.18},
   "audio": {"music": "music/licensed.mp3", "music_below_voice_db": 18, "target_lufs": -14},
-  "pace": {"min_shot": 0.6, "max_shot": 2.5},
+  "pace": {"min_shot": 2.0, "max_shot": 4.5, "min_total": 26, "max_total": 34},
   "segments": [
     {
-      "text": "想找个地方看看海，可以考虑这条线路。",
+      "text": "想去看看大海吹吹海风，这条海岛线路可以了解一下。",
+      "general": true,
+      "shots": [{"src": "media/family.mp4", "in": 2.0}, {"src": "media/coast.jpg"}]
+    },
+    {
+      "text": "清晨沿着海边栈道慢慢走，下午到沙滩椰林里歇歇脚。",
       "shots": [
-        {"src": "media/family.mp4", "in": 2.0, "focus": [0.5, 0.5], "note": "开场人物"},
-        {"src": "media/coast.mp4", "in": 0.5, "at": "可以考虑"}
+        {"src": "media/boardwalk.mp4", "in": 4.0, "says": "海边栈道"},
+        {"src": "media/beach.jpg", "says": "沙滩椰林"}
       ]
     },
     {
-      "text": "海边栈道、沙滩椰林、老街骑楼。",
+      "text": "傍晚逛逛老街的骑楼商铺，晚上尝一桌现做的海鲜。",
       "shots": [
-        {"src": "media/boardwalk.mp4", "in": 4.0},
-        {"src": "media/beach.jpg", "at": "沙滩", "zoom": "in"},
-        {"src": "media/street.jpg", "at": "老街", "zoom": "out", "focus": [0.6, 0.5]}
+        {"src": "media/street.jpg", "says": "老街的骑楼", "focus": [0.6, 0.5]},
+        {"src": "media/seafood.jpg", "says": "海鲜"}
       ]
     },
     {
-      "text": "想了解出发日期和完整行程，欢迎咨询。",
-      "shots": [{"src": "media/sunset.mp4", "in": 1.0}]
+      "text": "第二天坐船出海看看日落，回程到渔港看渔船靠岸。",
+      "shots": [
+        {"src": "media/sunset.mp4", "in": 1.0, "says": "出海看看日落"},
+        {"src": "media/harbor.jpg", "says": "渔港"}
+      ]
+    },
+    {
+      "text": "住的是看得到海的客房，楼下还有露天泳池可以游。",
+      "shots": [
+        {"src": "media/room.jpg", "says": "客房"},
+        {"src": "media/pool.jpg", "says": "泳池"}
+      ]
+    },
+    {
+      "text": "完整行程和另付费用，欢迎来咨询了解。",
+      "general": true,
+      "shots": [{"src": "media/dusk.jpg"}]
     }
   ]
 }

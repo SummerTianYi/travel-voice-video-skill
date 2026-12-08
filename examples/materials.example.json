@@ -1,0 +1,17 @@
+{
+  "folder": "media",
+  "items": [
+    {"file": "family.mp4", "width": 1920, "height": 1080, "seconds": 12.0, "usable": true, "shows": ["游客", "海边"], "reason": ""},
+    {"file": "coast.jpg", "width": 1920, "height": 1280, "usable": true, "shows": ["海岸"], "reason": ""},
+    {"file": "boardwalk.mp4", "width": 1920, "height": 1080, "seconds": 15.0, "usable": true, "shows": ["海边栈道", "栈道"], "reason": ""},
+    {"file": "beach.jpg", "width": 1920, "height": 1280, "usable": true, "shows": ["沙滩", "椰林"], "reason": ""},
+    {"file": "street.jpg", "width": 1920, "height": 1280, "usable": true, "shows": ["老街", "骑楼"], "reason": ""},
+    {"file": "seafood.jpg", "width": 1280, "height": 1600, "usable": true, "shows": ["海鲜"], "reason": ""},
+    {"file": "sunset.mp4", "width": 1920, "height": 1080, "seconds": 9.0, "usable": true, "shows": ["出海", "日落"], "reason": ""},
+    {"file": "harbor.jpg", "width": 1920, "height": 1280, "usable": true, "shows": ["渔港", "渔船"], "reason": ""},
+    {"file": "room.jpg", "width": 1600, "height": 1067, "usable": true, "shows": ["客房"], "reason": ""},
+    {"file": "pool.jpg", "width": 1600, "height": 1067, "usable": true, "shows": ["泳池"], "reason": ""},
+    {"file": "dusk.jpg", "width": 1920, "height": 1280, "usable": true, "shows": ["晚霞", "海"], "reason": ""},
+    {"file": "poster.jpg", "width": 1080, "height": 3600, "usable": false, "shows": [], "reason": "带大字的海报"}
+  ]
+}

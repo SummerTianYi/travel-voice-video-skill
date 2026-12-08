@@ -11,7 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
+import check  # noqa: E402
 import common  # noqa: E402
+import materials  # noqa: E402
 import speak  # noqa: E402
 import timeline  # noqa: E402
 
@@ -133,6 +135,169 @@ class FitTests(unittest.TestCase):
         self.assertLess(canvas.getpixel((54, 2))[0], 150)
         with self.assertRaises(SystemExit):
             render.fit_mode({'fit': 'stretch'})
+
+
+class PanTests(unittest.TestCase):
+    def plan(self, size, seconds=2.5, box=(2160, 2880), **shot):
+        import render
+        return render.pan_plan(shot, size, box, seconds)
+
+    def test_landscape_moves_left_to_right_only(self):
+        scaled, start, end, moving = self.plan((1280, 853))
+        self.assertTrue(moving)
+        self.assertGreater(end[0], start[0])
+        self.assertEqual(end[1], start[1])
+        self.assertGreaterEqual(scaled[0] - 2160, end[0])
+
+    def test_portrait_moves_top_to_bottom_only(self):
+        _, start, end, moving = self.plan((800, 1200), box=(2160, 2160))
+        self.assertTrue(moving)
+        self.assertGreater(end[1], start[1])
+        self.assertEqual(end[0], start[0])
+
+    def test_speed_is_capped_and_follows_focus(self):
+        import render
+        _, start, end, _ = self.plan((4000, 1000), seconds=2, focus=[1.0, 0.5])
+        self.assertEqual(end[0] - start[0], round(2160 * render.PAN_SPEED * 2))
+        self.assertEqual(end[0], 4000 * 2880 // 1000 - 2160)
+
+    def test_same_shape_as_window_still_has_room(self):
+        _, start, end, moving = self.plan((900, 1200))
+        self.assertTrue(moving)
+        self.assertGreater(end[1], start[1])
+
+    def test_still_on_request(self):
+        for shot in ({'motion': 'still'}, {'zoom': 'none'}):
+            _, start, end, moving = self.plan((1280, 853), **shot)
+            self.assertFalse(moving)
+            self.assertEqual(start, end)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_rendered_photo_travels_without_zooming(self):
+        import render
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            picture = Image.new('RGB', (1600, 600), (0, 0, 0))
+            ImageDraw.Draw(picture).rectangle((700, 0, 899, 599), fill=(255, 255, 255))
+            picture.save(temp / 'bar.png')
+            ff = common.FFmpeg()
+            video = {'width': 108, 'height': 192, 'fps': 10}
+            render.render_shot(ff, {'src': str(temp / 'bar.png'), 'frames': 20}, video, temp / 'shot.mp4', temp)
+            bars = []
+            for number in (0, 19):
+                ff.run('-i', temp / 'shot.mp4', '-vf', f'select=eq(n\\,{number})', '-frames:v', 1, temp / f'{number}.png')
+                with Image.open(temp / f'{number}.png') as frame:
+                    row = [x for x in range(108) if frame.convert('L').getpixel((x, 86)) > 128]
+                bars.append((row[0], len(row)))
+            self.assertLess(bars[1][0], bars[0][0])                # window moved right
+            self.assertAlmostEqual(bars[0][1], bars[1][1], delta=2)  # same size: no zoom
+
+
+class MatchTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.gettempdir()) / 'match'
+        self.register = {
+            (self.root / 'tower.jpg').resolve(): {'usable': True, 'shows': ['广州塔']},
+            (self.root / 'beach.jpg').resolve(): {'usable': True, 'shows': ['海边', '沙滩']},
+            (self.root / 'stock.jpg').resolve(): {'usable': False, 'shows': ['火锅'], 'reason': '图库水印'},
+        }
+
+    def shot(self, name, says=None, segment=0, **extra):
+        shot = dict(src=str(self.root / name), segment=segment, **extra)
+        if says:
+            shot['says'] = says
+        return shot
+
+    def verify(self, texts, shots, general=()):
+        data = project([{'text': t, 'general': i in general} for i, t in enumerate(texts)])
+        return materials.verify(data, shots, self.register)
+
+    def test_matching_script_passes(self):
+        shots = [self.shot('tower.jpg', '广州塔'), self.shot('beach.jpg', '沙滩')]
+        self.assertEqual(self.verify(['夜里看广州塔，白天走沙滩。'], shots), [])
+
+    def test_clause_without_picture_is_rejected(self):
+        errors = self.verify(['夜里看广州塔，再去中山逛逛。'], [self.shot('tower.jpg', '广州塔')])
+        self.assertEqual(len(errors), 1)
+        self.assertIn('再去中山逛逛', errors[0])
+
+    def test_wrong_picture_and_unusable_picture_are_rejected(self):
+        self.assertIn('对不上', self.verify(['夜里看广州塔'], [self.shot('beach.jpg', '广州塔')])[0])
+        self.assertIn('图库水印', self.verify(['来一锅牛肉火锅'], [self.shot('stock.jpg', '火锅')])[0])
+        self.assertIn('没有登记', self.verify(['看广州塔'], [self.shot('other.jpg', '广州塔')])[0])
+
+    def test_only_opening_and_closing_may_be_general(self):
+        shots = [self.shot('beach.jpg', segment=i) for i in range(3)]
+        self.assertEqual(self.verify(['出发吧', '看看沙滩', '欢迎咨询'],
+                                     [shots[0], self.shot('beach.jpg', '沙滩', 1), shots[2]], general=(0, 2)), [])
+        errors = self.verify(['出发吧', '再去中山', '欢迎咨询'], shots, general=(0, 1, 2))
+        self.assertTrue(any('只有开场和结尾' in e for e in errors))
+        self.assertTrue(any('再去中山' in e for e in errors))
+
+    def test_clip_parts_must_contain_the_used_range(self):
+        self.register[(self.root / 'hotel.mp4').resolve()] = {
+            'usable': True, 'parts': [{'from': 0, 'to': 5, 'shows': ['泳池']}, {'from': 5, 'to': 12, 'shows': ['客房']}]}
+        good = self.shot('hotel.mp4', '泳池', frames=60, fps=30, **{'in': 1.0})
+        self.assertEqual(self.verify(['楼下有泳池'], [good]), [])
+        self.assertIn('不在任何一个已登记的片段内', self.verify(['楼下有泳池'], [dict(good, **{'in': 4.0})])[0])
+        self.assertIn('对不上', self.verify(['楼下有泳池'], [dict(good, **{'in': 6.0})])[0])
+
+    def test_project_without_register_is_refused(self):
+        import render
+        with self.assertRaises(SystemExit):
+            render.check_materials(project([{'text': '看海'}]), [])
+
+    def test_rescan_keeps_judgements(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            (temp / 'assets').mkdir()
+            Image.new('RGB', (64, 48)).save(temp / 'assets' / 'a.jpg')
+            items, sheets = materials.scan(temp / 'assets', temp / 'materials.json')
+            self.assertIsNone(items[0]['usable'])
+            self.assertTrue(sheets[0].is_file())
+            data = common.read_json(temp / 'materials.json')
+            data['items'][0].update(usable=True, shows=['沙滩'])
+            common.write_json(temp / 'materials.json', data)
+            Image.new('RGB', (64, 48)).save(temp / 'assets' / 'b.jpg')
+            items, _ = materials.scan(temp / 'assets', temp / 'materials.json')
+            self.assertEqual([(i['file'], i['usable']) for i in items], [('a.jpg', True), ('b.jpg', None)])
+            register = materials.load(temp / 'materials.json')
+            self.assertEqual(register[(temp / 'assets' / 'a.jpg').resolve()]['shows'], ['沙滩'])
+
+
+class LengthTests(unittest.TestCase):
+    def test_shot_starts_when_its_words_are_spoken(self):
+        text = '深圳湾畔看天际线再到中英街走一走'
+        data = project([{'text': text, 'shots': [{'src': 'a', 'says': '天际线'}, {'src': 'b', 'says': '中英街'}]}])
+        plan = timeline.build(data, words(text), len(text) * 0.2)
+        self.assertAlmostEqual(plan['shots'][1]['start'], text.index('中') * 0.2, delta=1 / 30)
+
+    def test_shot_starts_with_the_clause_that_names_it(self):
+        data = project([{'text': '傍晚逛逛老街，晚上尝现做的海鲜。',
+                         'shots': [{'src': 'a', 'says': '老街'}, {'src': 'b', 'says': '海鲜'}]}])
+        chars = common.norm(data['segments'][0]['text'])
+        plan = timeline.build(data, words(chars), len(chars) * 0.2)
+        self.assertAlmostEqual(plan['shots'][1]['start'], chars.index('晚上') * 0.2, delta=1 / 30)
+
+    def test_picture_cannot_drift_from_its_words(self):
+        text = '深圳湾畔看天际线再到中英街走一走'
+        data = project([{'text': text, 'shots': [{'src': 'a', 'says': '深圳', 'duration': 3.0},
+                                                 {'src': 'b', 'says': '天际线', 'at': '走一走'}]}])
+        with self.assertRaises(SystemExit):
+            timeline.build(data, words(text), len(text) * 0.2)
+
+    def test_length_and_short_shots_fail_the_check(self):
+        pace = common.DEFAULTS['pace']
+        good = {'shots': [{'start': 0, 'end': 2.5}]}
+        self.assertEqual(check.pace_errors(pace, good, 30), [])
+        self.assertEqual(len(check.pace_errors(pace, good, 42)), 1)
+        self.assertEqual(len(check.pace_errors(pace, {'shots': [{'start': 0, 'end': 1.0}]}, 20)), 2)
+
+    def test_placeholder_notice_is_flagged(self):
+        data = project([{'text': '看海'}], watermark={'lines': ['许可证号：待补']})
+        self.assertTrue(any('占位' in w for w in common.claim_warnings(data)))
 
 
 class PaceTests(unittest.TestCase):

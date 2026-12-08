@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,11 +19,14 @@ DEFAULTS = {
     'watermark': {'lines': [], 'font_file': None, 'size': 36, 'center_y': 0.18},
     'audio': {'music': None, 'music_start': 0.0, 'music_below_voice_db': 18, 'duck': True,
               'target_lufs': -14.0, 'true_peak': -1.5},
-    'pace': {'min_shot': 0.6, 'max_shot': 2.5},
+    'pace': {'min_shot': 2.0, 'max_shot': 4.5, 'min_total': 26, 'max_total': 34},
+    'materials': None,
 }
 
 CLAIM_WORDS = ('最好', '最佳', '最低价', '第一', '唯一', '顶级', '国家级', '首选', '绝对', '100%')
 PROMISE_WORDS = ('强制购物', '隐形消费', '划算', '保证', '全包', '纯玩', '星级')
+UNFILLED = ('待补', '待填', '示例', '以旅行社提供为准')
+CLAUSE_BREAKS = r'[，。！？；、,.!?;…：:]'
 
 
 def fail(message):
@@ -65,6 +69,8 @@ def load_project(path):
     for section, key in (('caption', 'font_file'), ('watermark', 'font_file'), ('audio', 'music')):
         if project[section][key]:
             project[section][key] = str(resolve(root, project[section][key]))
+    if project['materials']:
+        project['materials'] = str(resolve(root, project['materials']))
     video = project['video']
     if any(video[k] <= 0 or video[k] % 2 for k in ('width', 'height')) or video['fps'] <= 0:
         fail('画面宽高必须是正偶数，帧率必须大于 0')
@@ -79,6 +85,17 @@ def resolve(root, value):
 def norm(text):
     """Comparable characters only: drop punctuation and whitespace."""
     return ''.join(c.lower() for c in text if c.isalnum())
+
+
+def clause_spans(text):
+    """(start, end, clause) of each punctuation-separated clause within the normalised text."""
+    spans, offset = [], 0
+    for clause in re.split(CLAUSE_BREAKS, text):
+        size = len(norm(clause))
+        if size:
+            spans.append((offset, offset + size, clause.strip()))
+            offset += size
+    return spans
 
 
 def spoken(segment):
@@ -101,6 +118,8 @@ def claim_warnings(project):
         warnings.append(f'文案含服务承诺（{"、".join(found)}），需有旅行社可兑现的依据')
     if not project['watermark']['lines']:
         warnings.append('未配置顶部资质标注（watermark.lines）')
+    elif any(w in line for line in project['watermark']['lines'] for w in UNFILLED):
+        warnings.append('顶部资质标注还是占位文字，换成旅行社全称和许可证号')
     return warnings
 
 

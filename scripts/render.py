@@ -16,13 +16,18 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
+import materials
 import timeline as tl
 from common import (DEFAULTS, FFmpeg, claim_warnings, fail, load_project, merge, norm, prepare_output, read_json,
                     resolve, spoken, write_json)
 
 RATE = 48000
-IMAGE_TYPES = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif'}
+IMAGE_TYPES = materials.PHOTOS
 HDR_TRANSFERS = {'smpte2084', 'arib-std-b67'}
+PORTRAIT_BELOW = 0.9   # width / height under this pans downwards, otherwise sideways
+PAN_SPEED = 0.2        # most of a window the picture may travel per second
+MIN_TRAVEL = 0.08      # least room to move, as a share of the window
+SOFT_ENLARGE, MAX_ENLARGE = 2.5, 4.0
 
 
 def is_image(path):
@@ -73,30 +78,137 @@ def check_sources(ff, shots):
         shot['hdr'] = stream.get('color_transfer') in HDR_TRANSFERS
 
 
+def enlargement(shot, entry, video):
+    """How many times the source pixels get stretched in the sharp part of the frame."""
+    size = (entry['width'], entry['height'])
+    width, height = video['width'], video['height']
+    if 'crop' in shot:
+        left, top, right, bottom = shot['crop']
+        size = (right - left, bottom - top)
+    if fit_mode(shot) == 'blur':
+        height = frame_box(shot, width, height, size if is_image(shot['src']) else None)[0]
+    return max(width / size[0], height / size[1])
+
+
+def check_materials(project, shots):
+    """Stop before rendering if the narration and pictures do not match. Returns warnings."""
+    if not project['materials']:
+        fail('project.json 缺少 materials（先用 materials.py 登记素材）')
+    register = materials.load(project['materials'])
+    errors = materials.verify(project, shots, register)
+    warnings, used = [], set()
+    for number, shot in enumerate(shots, 1):
+        entry = register.get(Path(shot['src']).resolve())
+        if not entry:
+            continue
+        times = enlargement(shot, entry, project['video'])
+        if times > MAX_ENLARGE:
+            errors.append(f"{Path(shot['src']).name} 要放大 {times:.1f} 倍才能铺满，太模糊，换一张")
+        elif times > SOFT_ENLARGE:
+            warnings.append(f"镜头 {number} 放大 {times:.1f} 倍，画面偏软")
+        key = (shot['src'], shot.get('in', 0.0))
+        if key in used:
+            warnings.append(f"镜头 {number} 重复使用了 {Path(shot['src']).name}")
+        used.add(key)
+    if errors:
+        fail('文案和画面对不上：\n  ' + '\n  '.join(dict.fromkeys(errors)))
+    return warnings
+
+
 def fit_mode(shot):
-    mode = shot.get('fit', 'cover')
+    # Photos need a window narrower or shorter than themselves to have room to travel.
+    mode = shot.get('fit', 'blur' if is_image(shot.get('src', '')) else 'cover')
     if mode not in ('cover', 'blur'):
         fail(f'fit 只能是 cover/blur: {mode}')
     return mode
 
 
-def frame_box(shot, width, height):
-    """Size and top offset of the sharp foreground used by fit=blur."""
-    ratio = shot.get('box_ratio', 0.75)  # foreground width / height
+def frame_box(shot, width, height, size=None):
+    """Size and top offset of the sharp foreground used by fit=blur.
+
+    size is the photo's (width, height): landscape gets a 3:4 window to travel sideways in,
+    portrait a square one to travel down in.
+    """
+    portrait = size is not None and size[0] / size[1] < PORTRAIT_BELOW
+    ratio = shot.get('box_ratio', 1.0 if portrait else 0.75)  # foreground width / height
     box_height = min(height, round(width / ratio / 2) * 2)
     return box_height, round((height - box_height) * shot.get('box_y', 0.45))
 
 
-def compose(image, shot, width, height):
+def backdrop(image, width, height):
+    small = ImageOps.fit(image, (width // 8, height // 8), Image.Resampling.BILINEAR)
+    canvas = small.filter(ImageFilter.GaussianBlur(5)).resize((width, height), Image.Resampling.BICUBIC)
+    return ImageEnhance.Brightness(canvas).enhance(0.55)
+
+
+def compose(image, shot, width, height, size=None):
     """Fit one picture onto the canvas: full bleed, or a larger crop over a blurred copy of itself."""
     if fit_mode(shot) == 'cover':
         return ImageOps.fit(image, (width, height), Image.Resampling.LANCZOS, centering=focus_of(shot))
-    small = ImageOps.fit(image, (width // 8, height // 8), Image.Resampling.BILINEAR)
-    canvas = small.filter(ImageFilter.GaussianBlur(5)).resize((width, height), Image.Resampling.BICUBIC)
-    canvas = ImageEnhance.Brightness(canvas).enhance(0.55)
-    box_height, top = frame_box(shot, width, height)
+    canvas = backdrop(image, width, height)
+    box_height, top = frame_box(shot, width, height, size)
     canvas.paste(ImageOps.fit(image, (width, box_height), Image.Resampling.LANCZOS, centering=focus_of(shot)), (0, top))
     return canvas
+
+
+def motion_mode(shot):
+    # zoom: "none" is how older storyboards asked for a still picture.
+    mode = shot.get('motion', 'still' if shot.get('zoom') == 'none' else 'pan')
+    if mode not in ('pan', 'still'):
+        fail(f'motion 只能是 pan/still: {mode}')
+    return mode
+
+
+def pan_plan(shot, size, box, seconds):
+    """Scale a photo over its window and choose a constant-speed path across it.
+
+    Returns the scaled size, the start and end corner of the window, and whether it moves.
+    Landscape photos are read left to right, portrait ones top to bottom.
+    """
+    (width, height), (box_width, box_height) = size, box
+    axis = 1 if width / height < PORTRAIT_BELOW else 0
+    scale = max(box_width / width, box_height / height)
+    scaled = [max(box_width, round(width * scale)), max(box_height, round(height * scale))]
+    spare = [scaled[0] - box_width, scaled[1] - box_height]
+    if spare[axis] < box[axis] * MIN_TRAVEL:  # too close to the window's shape: enlarge to make room
+        scale *= (box[axis] * (1 + MIN_TRAVEL)) / scaled[axis]
+        scaled = [max(box_width, round(width * scale)), max(box_height, round(height * scale))]
+        spare = [scaled[0] - box_width, scaled[1] - box_height]
+    focus = focus_of(shot)
+    start = [round(spare[0] * focus[0]), round(spare[1] * focus[1])]
+    end = list(start)
+    if motion_mode(shot) == 'still':
+        return tuple(scaled), tuple(start), tuple(end), False
+    span = min(spare[axis], round(box[axis] * PAN_SPEED * seconds))
+    first = min(max(round(spare[axis] * focus[axis] - span / 2), 0), spare[axis] - span)
+    start[axis], end[axis] = first, first + span
+    return tuple(scaled), tuple(start), tuple(end), span > 0
+
+
+def render_photo(ff, shot, video, target, work, encode):
+    """Move a window over the photo at constant speed; no zooming."""
+    width, height, fps, frames = video['width'], video['height'], video['fps'], shot['frames']
+    image = open_photo(shot)
+    blurred = fit_mode(shot) == 'blur'
+    box_height, top = frame_box(shot, width, height, image.size) if blurred else (height, 0)
+    # Work at twice the output size so the motion steps are half a pixel.
+    box = (width * 2, box_height * 2)
+    scaled, start, end, _ = pan_plan(shot, image.size, box, frames / fps)
+    source = work / f'{target.stem}.png'
+    image.resize(scaled, Image.Resampling.LANCZOS).save(source, compress_level=1)
+    steps = max(frames - 1, 1)
+    x, y = (f'{a}+{b - a}*min(n/{steps},1)' for a, b in zip(start, end))
+    window = f"crop={box[0]}:{box[1]}:x='{x}':y='{y}':exact=1,scale={width}:{box_height}:flags=lanczos"
+    finish = 'scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p'
+    inputs = ['-loop', 1, '-framerate', fps, '-i', source]
+    if blurred:
+        behind = work / f'{target.stem}_bg.png'
+        backdrop(image, width, height).save(behind)
+        inputs += ['-loop', 1, '-framerate', fps, '-i', behind]
+        graph = f'[0:v]format=rgb24,{window}[fg];[1:v]format=rgb24[bg];[bg][fg]overlay=0:{top}:format=rgb,{finish}'
+    else:
+        graph = f'[0:v]format=rgb24,{window},{finish}'
+    ff.run(*inputs, '-filter_complex', graph, *encode)
 
 
 def render_shot(ff, shot, video, target, work):
@@ -105,17 +217,7 @@ def render_shot(ff, shot, video, target, work):
     encode = ['-frames:v', frames, '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 16,
               '-pix_fmt', 'yuv420p', '-video_track_timescale', 90000, target]
     if is_image(shot['src']):
-        image = compose(open_photo(shot), shot, width * 2, height * 2)
-        still = work / f'{target.stem}.png'
-        image.save(still)
-        mode, amount = shot.get('zoom', 'in'), shot.get('zoom_amount', 0.06)
-        ease = f'(0.5-0.5*cos(PI*on/{max(frames - 1, 1)}))'
-        zoom = {'in': f'1+{amount}*{ease}', 'out': f'1+{amount}*(1-{ease})', 'none': '1'}.get(mode)
-        if zoom is None:
-            fail(f'zoom 只能是 in/out/none: {mode}')
-        graph = (f"zoompan=z='{zoom}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={fps},"
-                 'scale=out_color_matrix=bt709:out_range=tv,setsar=1')
-        ff.run('-i', still, '-vf', graph, *encode)
+        render_photo(ff, shot, video, target, work, encode)
         return
     steps = [f'fps={fps}']
     if shot.get('hdr'):
@@ -313,7 +415,7 @@ def storyboard(ff, project, plan, work, target, source=None):
         if source:
             image = ImageOps.fit(image, (thumb_w, thumb_h), Image.Resampling.LANCZOS)
         else:
-            image = compose(image, shot, thumb_w, thumb_h)
+            image = compose(image, shot, thumb_w, thumb_h, image.size if is_image(shot['src']) else None)
         x, y = index % columns * thumb_w, index // columns * (thumb_h + 62)
         sheet.paste(image, (x, y))
         spoken_now = next((c['text'] for c in plan['captions'] if c['start'] <= middle < c['end']), '')
@@ -322,7 +424,8 @@ def storyboard(ff, project, plan, work, target, source=None):
     sheet.save(target, quality=90)
 
 
-def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None, narration_path=None):
+def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None, narration_path=None,
+           matched=True):
     with TemporaryDirectory(prefix='travel_video_') as temp:
         work = Path(temp)
         warnings = claim_warnings(project)
@@ -339,6 +442,8 @@ def render(project, voice_dir, out, ff, preview=False, gap=0.15, video_path=None
         for shot in plan['shots']:
             shot['fps'] = plan['fps']
         check_sources(ff, plan['shots'])
+        if matched:
+            plan['warnings'] += check_materials(project, plan['shots'])
         write_json(out / 'timeline.json', plan)
         (out / 'captions.srt').write_text(tl.srt(plan['captions']), encoding='utf-8')
         if preview:
@@ -375,7 +480,7 @@ def legacy_project(args):
     root = args.scenes.resolve().parent
     segments = []
     for scene in scenes:
-        shot = {'src': str(resolve(root, scene['image'])), 'zoom': 'none'}
+        shot = {'src': str(resolve(root, scene['image'])), 'motion': 'still', 'fit': 'cover'}
         if 'crop' in scene:
             shot['crop'] = scene['crop']
         segment = {'text': scene['caption'], 'shots': [shot]}
@@ -385,7 +490,8 @@ def legacy_project(args):
     # Old captions may be whole sentences, so split them like project mode does.
     return merge(DEFAULTS, {'video': {'width': args.width, 'height': args.height},
                             'caption': {'font_file': str(args.font.resolve())},
-                            'pace': {'min_shot': 0.3, 'max_shot': 60}, 'segments': segments})
+                            'pace': {'min_shot': 0.3, 'max_shot': 60, 'min_total': 0, 'max_total': 3600},
+                            'segments': segments})
 
 
 def main(argv=None):
@@ -418,7 +524,7 @@ def main(argv=None):
         project = legacy_project(args)
         with TemporaryDirectory(prefix='travel_legacy_') as temp:
             plan = render(project, args.voice_dir, Path(temp), ff, gap=args.gap, video_path=args.output,
-                          narration_path=args.narration)
+                          narration_path=args.narration, matched=False)
             shutil.copyfile(Path(temp) / 'captions.srt', args.output.with_suffix('.srt'))
         video = args.output
     else:

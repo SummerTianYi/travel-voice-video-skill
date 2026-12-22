@@ -28,6 +28,8 @@ QUIET_DB, BREATH_DB = -32, -22    # relative to the loud level of the recording
 SHORTEST_QUIET, BREATH_SPAN = 4, 25     # frames
 MARGIN = 0.04               # quiet audio kept around speech so that soft onsets and tails survive
 FADE = 0.008
+ONSET_LAG = 0.05            # a first word stamped later than this after the voice starts is moved to it
+ONSET_LIMIT = 1.0           # an even larger difference is not a late stamp (noise, a missing word): leave it
 PAD = 0.1                   # silence fed to the stretcher so that it does not swallow the tail
 
 
@@ -154,6 +156,50 @@ def rates(found):
     return measure([(s['chars'], s['first'] * FRAME, s['last'] * FRAME) for s in found])
 
 
+def owners(words, found):
+    """Index of the stretch holding the middle of each word."""
+    edges = [(a['last'] + b['first']) / 2 * FRAME for a, b in zip(found, found[1:])]
+    return [bisect_right(edges, (start + end) / 2) for _, start, end in words]
+
+
+def fix_onsets(words, found, phrases):
+    """Move late first words of a stretch back to where the voice really starts.
+
+    TTS sometimes stamps the opening of a sentence late and squeezes its characters together, which
+    delays the caption and the cut. The first characters are spread evenly from the real onset: only
+    as many as it takes to reach a usual length, so that normally timed ones after them stay put.
+    Returns (words, [[phrase, seconds]]).
+    """
+    words, owner, moved = list(words), owners(words, found), []
+    lengths = [(end - start) / max(len(norm(word)), 1) for word, start, end in words]
+    usual = statistics.median(lengths)
+    for index, span in enumerate(found):
+        members = [i for i, o in enumerate(owner) if o == index]
+        onset = span['first'] * FRAME
+        if not members or not ONSET_LAG < words[members[0]][1] - onset <= ONSET_LIMIT:
+            continue
+        lag, phrase = words[members[0]][1] - onset, phrases[span['phrases'][0]]
+        count, best = 0, None
+        for position, i in enumerate(members):
+            count += len(norm(words[i][0]))
+            if best and count > phrase['chars']:
+                break
+            each = (words[i][2] - onset) / max(count, 1)
+            if best is None or each < best[0]:
+                best = (each, position + 1)
+            following = members[position + 1] if position + 1 < len(members) else None
+            if each <= 1.25 * usual and (following is None or lengths[following] >= 0.6 * usual):
+                best = (each, position + 1)
+                break
+        clock = onset
+        for i in members[:best[1]]:
+            end = clock + best[0] * len(norm(words[i][0]))
+            words[i] = (words[i][0], clock, end)
+            clock = end
+        moved.append([phrase['text'], round(lag, 2)])
+    return words, moved
+
+
 def faded(pcm, rate):
     samples = array('h', pcm)
     ramp = min(round(FADE * rate), len(samples) // 2)
@@ -182,6 +228,7 @@ def level(ff, audio, words, phrases, target=None):
         frames = loudness(pcm, rate)
         quiet, _ = thresholds(frames)
         found = spans(frames, phrases)
+        words, late = fix_onsets(words, found, phrases)
         units = rates(found)
         target = target or statistics.median(u['rate'] for u in units)
         factor, limited = {}, []
@@ -214,8 +261,7 @@ def level(ff, audio, words, phrases, target=None):
         begin, finish, start, length = pieces[index]
         return start + min(max(moment - begin, 0), finish - begin) * length / max(finish - begin, 1e-6)
 
-    edges = [(a['last'] + b['first']) / 2 * FRAME for a, b in zip(found, found[1:])]
-    owner = [bisect_right(edges, (start + end) / 2) for _, start, end in words]
+    owner = owners(words, found)
     new_words = []
     for position, (word, start, end) in enumerate(words):
         index = owner[position]   # both ends stay in the stretch holding the middle of the word
@@ -239,6 +285,7 @@ def level(ff, audio, words, phrases, target=None):
                             for u in after_units],
               'still_uneven': [''.join(result[i]['text'] for i in u['members']) for u in remaining],
               'hit_stretch_limit': limited,
+              'late_onsets_fixed': late,
               'run_on': [s['text'] for s in found if len(s['phrases']) > 1]}
     return bytes(output), rate, new_words, report
 
@@ -276,6 +323,9 @@ def main(argv=None):
           f"时长 {report['seconds_before']} → {report['seconds_after']} 秒")
     if report['still_uneven']:
         print(f'仍偏离超过 {TOLERANCE:.0%}，请试听，必要时改稿或重新合成:', ' / '.join(report['still_uneven']))
+    if report['late_onsets_fixed']:
+        print('句首时间戳偏晚，字幕和切镜已按实际起音校正:',
+              ' / '.join(f'{text}（{lag} 秒）' for text, lag in report['late_onsets_fixed']))
     if report['run_on']:
         print('以下标点处原配音没有停顿，保持连读:', ' / '.join(report['run_on']))
 

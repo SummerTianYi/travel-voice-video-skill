@@ -57,6 +57,21 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 
 依赖见 `requirements.txt`，FFmpeg 需带 libass。脚本不安装依赖、不下载模型。`library` 记住认过的素材。配乐文件名带 `placeholder` 时会提醒换成可商用曲子。
 
+## 云端运行
+
+在 Claude Code 云端会话里运行（自己开，或由 Claude Duet 启动）时，Key 存成环境的“网络密钥”，由会话外的代理附加到请求上，会话里读不到。环境设置一次：
+
+| 设置项 | 内容 |
+|---|---|
+| Setup script | [cloud/setup.sh](cloud/setup.sh) 全文 |
+| Environment variables | `TRAVEL_VIDEO_CONFIG=/opt/travel-video/config.json` 和 `VOLCENGINE_API_KEY=proxy-injected`（固定写法，不是 Key） |
+| Network secrets | 网站 `voice.cn-beijing.volces.com`，请求头 `X-Api-Key`，前缀清空，值由用户自己粘贴 |
+| Network access | Full，或 Limited 加上海报页面和图片所在的域名 |
+
+- 不向用户索要 Key，不让用户把 Key 发到对话里；合成返回 401/403 时请用户检查网络密钥。不加 `--direct`。
+- 项目目录 `P` 放在仓库外，素材和成片不提交。成片作为文件发给用户。
+- 没有配乐和回听模型时照常出片，交付时写明“无配乐、未做回听”。
+
 ## 其他配音方式
 
 `make.py --voice 目录` 使用已有配音（目录里要有 `voice.json`）：
@@ -97,7 +112,7 @@ description: 为旅行社制作或调整竖屏旅游宣传短视频：按分镜�
 
 ## 边界
 
-- Key 只从环境变量或本地 `.env` 读取，不写入仓库、日志或回复。
+- Key 只从环境变量、本地 `.env` 或云端环境的网络密钥取得，不写入仓库、日志或回复。
 - 参考音频来自他人且复刻授权不明时先确认。普通 TTS 不称为声音克隆。
 - 字体、配乐、素材和肖像需有商业使用授权。
 - 脚本通过不等于验收完成。

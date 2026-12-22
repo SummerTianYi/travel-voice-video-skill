@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
@@ -110,6 +111,32 @@ class SpeakTests(unittest.TestCase):
             finally:
                 speak.call = original
             self.assertFalse((Path(temp) / 'voice').exists())
+
+    def sent_headers(self, key):
+        """Headers of the request that would go out; the opener never touches the network."""
+        seen = {}
+
+        class Opener:
+            def open(self, request, timeout):
+                seen.update({name.lower(): value for name, value in request.header_items()})
+                raise OSError('offline')
+
+        with mock.patch.object(speak.urllib.request, 'build_opener', lambda *handlers: Opener()):
+            speak.call('https://example.invalid/', {'text': '看海'}, key, False)
+        return seen
+
+    def test_key_is_sent_when_we_hold_it(self):
+        self.assertEqual(self.sent_headers('secret')['x-api-key'], 'secret')
+
+    def test_key_held_by_the_proxy_is_not_sent_by_us(self):
+        self.assertNotIn('x-api-key', self.sent_headers(speak.INJECTED))
+
+    def test_proxy_key_cannot_go_direct(self):
+        with mock.patch.dict(os.environ, {'VOLCENGINE_API_KEY': speak.INJECTED}), \
+                mock.patch.object(speak, 'call', lambda *a: self.fail('sent without the proxy')), \
+                tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(SystemExit):
+                speak.synthesize(project([{'text': '看海'}]), Path(temp) / 'voice', direct=True)
 
 
 class PhotoTests(unittest.TestCase):

@@ -24,6 +24,10 @@ python scripts/make.py --project P/project.json --send                 # 配音�
 
 工具、模型和字体的位置写在本机的 `~/.travel-voice-video.json`，见 SKILL.md。不带 `--send` 时不会发送文案，也不产生费用。
 
+## 云端运行
+
+也可以在 Claude Code 云端会话里制作，配音 Key 保存在会话之外。环境用 [cloud/setup.sh](cloud/setup.sh) 安装依赖，设置方法见 SKILL.md 的“云端运行”。
+
 ## 文档
 
 - [SKILL.md](SKILL.md)：完整流程、命令和 `project.json` 字段

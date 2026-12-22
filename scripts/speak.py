@@ -2,6 +2,7 @@
 
 Without --confirm-send nothing leaves the machine: the request is only summarised.
 The key is read from VOLCENGINE_API_KEY or --env-file and is never written to disk or printed.
+VOLCENGINE_API_KEY=proxy-injected means a network proxy outside this machine adds the real key.
 """
 import argparse
 import base64
@@ -20,6 +21,7 @@ from common import claim_warnings, fail, lexicon, load_project, norm, read_json,
 MODEL = 'doubao-seed-tts-3.0'
 URL = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice}/streaming'
 CLOSED = 'TTS_STREAM_FINAL_REASON_CLOSED'
+INJECTED = 'proxy-injected'    # not a key: the cloud environment's network secret supplies it
 PACE = '全程保持同一语速和节奏：开头直接用正常语速，不拖腔、不放慢；地名和菜名连读时不加快。'
 
 
@@ -105,9 +107,11 @@ def call(url, body, key, direct):
     if direct:
         handlers.append(urllib.request.ProxyHandler({}))
     request_id = str(uuid.uuid4())
+    headers = {'X-Request-Id': request_id, 'Content-Type': 'application/json'}
+    if key != INJECTED:
+        headers['X-Api-Key'] = key
     request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode(), method='POST',
-                                     headers={'X-Api-Key': key, 'X-Request-Id': request_id,
-                                              'Content-Type': 'application/json'})
+                                     headers=headers)
     log = {'request_id': request_id}
     try:
         with urllib.request.build_opener(*handlers).open(request, timeout=90) as response:
@@ -136,6 +140,8 @@ def synthesize(project, out, env_file=None, direct=False):
     """Send the script, save voice.wav / voice.json into `out` and return the call log."""
     url, body = build_request(project)
     key = read_key(env_file)
+    if key == INJECTED and direct:
+        fail('Key 由云端代理附加，不能用 --direct')
     out.mkdir(parents=True, exist_ok=True)
     started = time.time()
     result, log = call(url, body, key, direct)

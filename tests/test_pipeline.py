@@ -452,6 +452,49 @@ class PaceTests(unittest.TestCase):
         self.assertAlmostEqual(middle, 5.0)
         self.assertEqual([u['members'] for u in off], [[0]])
 
+    def test_late_sentence_opening_is_moved_to_the_voice(self):
+        """Timestamps as returned for a real narration: five characters squeezed into 0.3 s, half a second late."""
+        import pace
+        ends = [30.917, 30.977, 31.007, 31.067, 31.127, 31.277, 31.487, 31.637, 31.977]
+        words = list(zip('西班牙葡萄牙十二天', [30.842, *ends], ends))
+        phrases = [{'text': '蛋挞。', 'chars': 2}, {'text': '西班牙葡萄牙十二天，', 'chars': 9}]
+        before = [('蛋', 29.425, 29.585), ('挞。', 29.585, 29.745)]
+        found = [{'phrases': [0], 'first': 2943, 'last': 2996}, {'phrases': [1], 'first': 3030, 'last': 3196}]
+        fixed, moved = pace.fix_onsets(before + words, found, phrases)
+        self.assertEqual(moved, [['西班牙葡萄牙十二天，', 0.54]])
+        self.assertEqual(fixed[:2], before)
+        self.assertAlmostEqual(fixed[2][1], 30.30)
+        self.assertEqual(fixed[7:], words[5:])       # normally timed characters keep their times
+        for (_, start, end), (_, following, _) in zip(fixed[2:7], fixed[3:8]):
+            self.assertAlmostEqual(end - start, 0.165, places=2)
+            self.assertAlmostEqual(end, following)
+
+    def test_slightly_late_opening_moves_only_the_first_characters(self):
+        import pace
+        ends = [25.295, 25.445, 25.605, 25.765, 25.935, 26.005, 26.155, 26.345, 26.475, 26.605]
+        words = list(zip('走饿了就来一锅西班牙', [25.150, *ends], ends))
+        found = [{'phrases': [0], 'first': 2503, 'last': 2700}]
+        fixed, _ = pace.fix_onsets(words, found, [{'text': '走饿了就来一锅西班牙，', 'chars': 10}])
+        self.assertAlmostEqual(fixed[0][1], 25.03)
+        self.assertEqual(fixed[4:], words[4:])
+
+    def test_onsets_that_are_right_or_implausible_are_left_alone(self):
+        import pace
+        phrases = [{'text': '看海。', 'chars': 2}]
+        found = [{'phrases': [0], 'first': 100, 'last': 200}]
+        for start in (0.97, 1.04, 2.5):
+            words = [('看', start, start + 0.2), ('海。', start + 0.2, start + 0.4)]
+            self.assertEqual(pace.fix_onsets(words, found, phrases), (words, []))
+
+    @unittest.skipUnless(shutil.which('ffmpeg') or os.environ.get('FFMPEG_DIR'), 'ffmpeg not available')
+    def test_levelled_caption_starts_with_the_voice_despite_a_late_timestamp(self):
+        import pace
+        pcm, rate, moved, report = self.level([(0.1, 1.6), (2.2, 3.4), (4.0, 5.2)],
+                                              [(0.1, 1.6), (2.7, 3.4), (4.0, 5.2)])
+        self.assertEqual([text for text, _ in report['late_onsets_fixed']], ['一路都是美食。'])
+        gaps = [g for g in pace.silences(pace.loudness(pcm, rate)) if g[0] > 10]
+        self.assertAlmostEqual(moved[6][1], gaps[0][1] * pace.FRAME, delta=0.03)
+
     def level(self, voiced, stamps):
         """Narration with TTS-like rumble under it: `voiced` is where sound really is, `stamps` what TTS reports."""
         import pace
